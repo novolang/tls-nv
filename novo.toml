@@ -1,14 +1,13 @@
 [package]
 name        = "tls-nv"
 version     = "0.1.0"
-description = "Native TLS 1.3 (RFC 8446): the record layer, the handshake message codec, the key schedule, certificate chain validation over a caller-supplied root store, and a client and server handshake state machine that performs nothing — the host pumps it with `TlsAction`s.  The connection half sits over std.net and answers the shape std.tls already has, so this week's clients can pass it as their TLS hook.  Interface only — every body is a todo()."
+description = "Native TLS 1.3 (RFC 8446): the record layer, the handshake message codec, the key schedule, certificate chain validation over a caller-supplied root store, and a client and server handshake state machine that performs nothing — the host pumps it with `TlsAction`s.  The connection half sits over std.net and answers the shape std.tls already has, so this week's clients can pass it as their TLS hook.  Checked against RFC 8448 and OpenSSL 3."
 license     = "Apache-2.0"
 
-# An INTERFACE release: every `pub fn` body is a `todo()`, so the
-# signatures and the effect rows are published and nothing is
-# implemented.  `novo pkg publish` recognises the shape and requires
-# both the draft stability and the 0.0.x version; the first
-# implementation is the 0.1.0 published over it.
+# `experimental`: no program outside this repository has used the
+# package yet.  The RFC 8448 traces, certificates made by a second
+# implementation and OpenSSL 3 over loopback are what it was checked
+# against.
 stability   = "experimental"
 
 # `host`, and SIX OF THE SEVEN MODULES DECLARE NOTHING.  `tlsrec`,
@@ -16,9 +15,10 @@ stability   = "experimental"
 # throughout: the record framing, the handshake messages, the AEAD
 # arithmetic, RFC 8446 § 7.1's key schedule, chain validation and the
 # handshake state machine itself are all functions from bytes and
-# values to bytes and values.  What performs is `tlsconn` — `[net]` for
-# the socket, `[time]` for the one clock read a certificate's validity
-# window needs, and `[fs]` for the one function that reads the
+# values to bytes and values.  What performs is `tlsconn` — `[io, net]`
+# for the socket, `[time]` for the one clock read a certificate's
+# validity window needs, `[rand]` for the one function that draws the
+# ephemeral keys, and `[fs]` for the one function that reads the
 # platform's trust store off disk.
 #
 # `layer = "host"` AND NOT `layer = "core"` WITH `host_modules`.  The

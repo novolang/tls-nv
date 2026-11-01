@@ -12,10 +12,8 @@ The connection half sits over the standard library's networking and answers the
 shape `std.tls` already has, so a client that declared a TLS hook can pass this
 package where it expects one.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared with
-its full signature, but every body is a `todo()` that panics when called. The
-package is published so its design can be reviewed and depended on before it is
-implemented. Version 0.1.0 will be the first working release.
+**Status: experimental, 0.1.0.** What is not built is marked NOT IMPLEMENTED
+under "What is not included" and in "Implementation status".
 
 This is TLS 1.3 and nothing else. There is no TLS 1.2, no renegotiation, no
 compression, no session cache and no 0-RTT. "What is not included" says why for
@@ -57,22 +55,18 @@ novo pkg add tls-nv
 
 ## Example
 
-```novo
+```novo ignore
 use tlscert
 use tlshs
 use tlsconn
 
 // Fetch one page over TLS 1.3, verifying the chain against the
 // platform's trust store.
-//
-// `checker` is not optional and there is no default: see "What is
-// missing" — no ECDSA or RSA signature verification is published on
-// the registry yet, so the caller supplies one.
-fn fetch(host: Str, checker: TlsFnSigCheck) -> Result<Bytes, TlsConnFault> [net, time, fs]
+fn fetch(host: Str) -> Result<Bytes, TlsConnFault> [io, net, time, rand, fs]
     let roots = tlsconn.system_roots()!
     let cfg = tlshs.with_alpn(tlshs.client_config(host, roots), ["http/1.1"])
 
-    let conn = tlsconn.dial(host, 443, cfg, checker)!
+    let conn = tlsconn.dial(host, 443, cfg, tlscert.native_checker())!
     let _ = tlsconn.send(conn, bytes.from_str("GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n"))!
     let body = tlsconn.recv(conn, 16384)!
     let _ = tlsconn.close(conn)
@@ -83,12 +77,13 @@ Build and test with:
 
 ```
 novo pkg build               # type- and effect-check the package
-novo test --isolate tests/tlswire_tests.nv
+novo test --isolate tests/tlskey_tests.nv
+bash tests/coverage.sh       # measured line coverage over src/
 ```
 
-Today `novo test` fails on purpose: every assertion reaches
-`not implemented: tls-nv.<module>.<fn>`. The tests are the specification the
-implementation will have to satisfy.
+`tests/interop_tests.nv` runs this package against `openssl s_server` and
+`openssl s_client` over loopback and skips, saying so, when `openssl` is not
+installed.
 
 ## What the package contains
 
@@ -100,9 +95,9 @@ Six modules perform no input or output. One does.
 | `tlsmsg` | The handshake messages and their extensions, as values, with a parser and a writer for each. | none |
 | `tlssuite` | The cipher suites: their code points, their key, nonce and tag sizes, and the sealing and opening of a record. | none |
 | `tlskey` | The transcript hash and RFC 8446 section 7.1's key schedule. | none |
-| `tlscert` | Chain validation: name matching, validity windows, basic constraints, key usage, and the signature checker interface. | none, except two functions that cost whatever the caller's signature checker costs |
+| `tlscert` | Chain validation: path building, name matching, validity windows, basic constraints, key usage, and the signature checker interface with a native checker (ECDSA P-256, RSASSA-PSS, PKCS#1 v1.5). | none, except two functions that cost whatever the caller's signature checker costs |
 | `tlshs` | The handshake state machine, client and server, as one type with a role. | none |
-| `tlsconn` | The connection: dialling, accepting, sending, receiving and closing. | `[net]`, plus `[time]` for the one clock read a certificate's validity window needs, and `[fs]` for the one function that reads the platform's trust store off disk |
+| `tlsconn` | The connection: dialling, accepting, sending, receiving and closing, the keys a session needs answered from, and PEM. | `[io, net]` for the socket, `[time]` for the one clock read a certificate's validity window needs, `[rand]` for the one function that draws keys and the hello random, and `[fs]` for the one function that reads the platform's trust store off disk |
 
 `tlsconn` depends on the other six, and nothing depends on `tlsconn`. It is
 about two hundred lines of pumping over the interface the other six define.
@@ -125,7 +120,7 @@ own.** RFC 8448's recorded traces are the oracle for every derivation in
 ## Driving the handshake yourself
 
 A `TlsSession` is a handshake in progress. It is fed bytes and it answers one of
-eight actions.
+nine actions.
 
 | Action | What the caller does |
 | --- | --- |
@@ -133,6 +128,7 @@ eight actions.
 | `TlsSendBytes(length)` | Call `take_outgoing` and write to the peer. |
 | `TlsDeliverPlaintext(length)` | Call `take_plaintext` and hand it to the application. |
 | `TlsCheckCertificate(count)` | Run `tlscert.verify_chain`, answer with `supply_certificate_verdict`. |
+| `TlsCheckSignature(scheme)` | Check the CertificateVerify in `pending_signature_check` with `tlscert.verify_handshake_signature`, answer with `supply_signature_verdict`. |
 | `TlsSignTranscript(scheme)` | Sign `pending_signature_input`, answer with `supply_signature`. |
 | `TlsPerformKeyExchange(group)` | Run the Diffie-Hellman, answer with `supply_shared_secret`. |
 | `TlsHandshakeDone` | Ask `alpn_of` and `suite_of` what was agreed. |
@@ -148,60 +144,46 @@ Three consequences follow.
   and no timing in it, producing the same bytes every run.
 - A secure element that will not export a private key is an ordinary case: the
   signature arrives as an argument.
-- The client and the server share one state machine rather than two that drift
+- One more thing: an empty chunk handed to `feed` asks a session what it wants next,
+after the caller has acted on the last answer. A session is changed in place;
+the `TlsStep` a call answers holds the same session.
+
+The client and the server share one state machine rather than two that drift
   apart.
 
 ## The rules a user needs
 
-1. **A signature checker is required and there is no default.**
-   `tlscert.no_checker()` supports nothing and refuses everything, which is what
-   ships today. See "What is missing".
+1. **A signature checker is required.** `tlscert.native_checker()` verifies
+   ECDSA P-256 with SHA-256, RSASSA-PSS with SHA-256 and SHA-384, and
+   RSASSA-PKCS1-v1_5 with SHA-256 and SHA-384. A chain signed with anything
+   else (ECDSA P-384, Ed25519, RSA with SHA-512) is refused as
+   `TlsCertSchemeUnsupported` naming the scheme, which is the checker's
+   honest answer and not a bad signature. `tlscert.no_checker()` supports
+   nothing.
 2. **`tlssuite.suite_is_available` and `tlsmsg.group_is_available` answer
    honestly**, so a client offers only what it can actually complete. Do not
-   assume a suite is usable because it has a code point.
+   assume a suite is usable because it has a code point: AES-128-CCM is named
+   and not performed.
 3. **The validity window is checked against an instant you supply.** `tlscert`
    reads no clock, so `tlscert.valid_at` takes the instant as an argument.
    `tlsconn.now_civil` is the one function in the package that produces one.
 4. **A function can be generic over one caller-supplied effect, not two.**
    `tlsconn.handshake_over` is generic over the caller's byte pipe, so its
    signature checker is concrete: `tlscert.TlsFnSigCheck`, a pair of named
-   functions. A caller whose verification itself costs something — a secure
-   element, a remote signer — drives `tlshs` and `tlscert.verify_chain` directly
-   instead, where the choice is free.
-5. **Resumption tickets are yours to store.** `tlshs.tickets_of` hands them
-   over. This package keeps no cache.
-6. **Nothing here prints.** Every failure is a value with a `message()`.
-
-## What is missing, by name
-
-This package cannot complete a handshake today. Four primitives are not on the
-registry.
-
-- **ECDSA signing and verification over P-256.**
-  [p256-nv](https://novo-lang.org/packages/p256-nv) 0.0.2 carries ECDH and
-  nothing else: `secret_key_from_bytes`, `public_key_of`, `ecdh`, and no `sign`
-  or `verify`. Every certificate chain on the modern web needs verification and
-  so does every `CertificateVerify` message.
-- **RSA, at all.** jwt-nv declares an RSA signing key type and no package
-  implements RSA. A large share of the public web is still RSA-signed, so a
-  client with ECDSA and no RSA fails against real servers. PKCS#1 v1.5 and
-  RSASSA-PSS verification are the minimum.
-- **An AES block cipher, and AES-GCM over it.**
-  [crypto-nv](https://novo-lang.org/packages/crypto-nv) 0.1.2 carries SHA-1,
-  SHA-256, SHA-512, MD5 and HMAC, and no block cipher of any kind.
-  `TLS_AES_128_GCM_SHA256` is the one suite RFC 8446 section 9.1 says every
-  implementation MUST offer, and `tlssuite.suite_is_available` answers false for
-  it.
-- **SHA-384.** [hkdf-nv](https://novo-lang.org/packages/hkdf-nv) carries
-  SHA-256, SHA-512 and SHA-1, and crypto-nv under it the same three plus MD5.
-  `TLS_AES_256_GCM_SHA384` has no hash to run its key schedule on and
-  `TlsEcdsaP384Sha384` has nothing to digest with, so `tlssuite.suite_hash`
-  answers `None` for the SHA-384 suite rather than substituting one. SHA-384 is
-  a truncated SHA-512 with different initial values, and is the smallest of the
-  four gaps.
-
-When those arrive, a signature checker built on p256-nv will ship with this
-package and `no_checker` will stop being the sensible default.
+   functions. A caller whose verification itself costs something drives `tlshs`
+   and `tlscert.verify_chain` directly instead, where the choice is free.
+5. **The private keys are the host's.** `tlsconn.TlsKeyHolder` holds the
+   ephemeral X25519 and P-256 secrets and, for a server, the ECDSA P-256
+   secret of its certificate. `tlsconn.fresh_keys` draws them. A server signs
+   with ECDSA P-256 only: there is no RSA signing in the grid, so an RSA
+   certificate is a client-side case.
+6. **Resumption tickets are yours to store.** `tlshs.tickets_of` hands them
+   over. This package keeps no cache and does not resume.
+7. **Nothing here prints.** Every failure is a value with a `message()`.
+8. **A root store entry that is not a certificate is ignored.** An entry can
+   only shrink what is trusted.
+9. **Names come from `dNSName` subject alternative names only.** There is no
+   common-name fallback. A wildcard stands for exactly one leftmost label.
 
 ## What is not included
 
@@ -215,6 +197,28 @@ package and `no_checker` will stop being the sensible default.
   the server has to keep, and a client configuration field that cannot have a
   safe default.
 - **Renegotiation.** TLS 1.3 removed it.
+- **Client certificates (NOT IMPLEMENTED).** A server configured with
+  `with_client_auth` refuses to begin. A client that is sent a
+  CertificateRequest answers with an empty Certificate, so it can talk to a
+  server that asks and does not insist.
+- **Pre-shared keys and session resumption (NOT IMPLEMENTED).** The key schedule
+  has the PSK and ticket derivations and RFC 8448 section 4's values are not
+  replayed against them; the handshake offers no `pre_shared_key` and refuses
+  a ServerHello that selects one.
+- **RSA signing (NOT IMPLEMENTED).** rsa-nv verifies; a server signs with
+  ECDSA P-256.
+- **ECDSA P-384, Ed25519 and RSA-PSS-signed certificates.** Named in the
+  scheme table and reported unsupported by name; the native checker does not
+  perform them.
+- **AES-128-CCM.** Named, not performed.
+- **Certificate revocation, certificate policies and the OCSP and SCT
+  extensions.** Path validation is x509-nv's: names, dates, CA flags, key
+  usage, path length, name constraints and critical extensions are checked;
+  policy processing is not.
+- **A leak-free interop suite.** `tests/interop_tests.nv` and
+  `tests/tlsconn_tests.nv` are reported by the runtime's leak check as leaking
+  a few objects per connection (`tag 1003`); every other suite is clean. The
+  cause is not located.
 - **A session cache.** See rule 5.
 - **Revocation checking.** OCSP and certificate revocation lists are a network
   fetch plus a policy about what to do when it fails, and the policy is the hard
@@ -228,17 +232,20 @@ package and `no_checker` will stop being the sensible default.
   authority list is a data package with its own update schedule.
 - **A build for a microcontroller with no heap allocator.** The six modules that
   perform nothing are shaped so they could be split into a package that makes
-  such a claim; this one, which reaches a socket, cannot.
+  such a claim; this one, which reaches a socket, cannot. The transcript is kept
+  whole as bytes, which is a few kilobytes of heap.
 
 ## Related packages
 
 | Package | What it supplies |
 | --- | --- |
-| [hkdf-nv](https://novo-lang.org/packages/hkdf-nv) | HKDF extract and expand, which the whole of RFC 8446 section 7.1 is built from. `tlskey.hkdf_expand_label` is the structured wrapper the specification puts over expand, and getting that structure wrong is what this package's key-schedule tests exist to catch. |
-| [crypto-nv](https://novo-lang.org/packages/crypto-nv) | SHA-256 for the transcript hash, HMAC through hkdf-nv, and `digest.ct_eq` for the `Finished` comparison — the one comparison in the handshake an attacker gets to iterate against. |
-| asn1-nv | X.509 and PKCS#8: the certificate type, the subject alternative name extension, basic constraints, key usage, the extended key usage identifiers, validity against a civil date, and the fixed-width signature form TLS 1.3 uses. `tlscert` is a policy over that parser and parses no DER of its own. |
+| [hkdf-nv](https://novo-lang.org/packages/hkdf-nv) | HKDF extract and expand over SHA-256, SHA-384 and SHA-512, which the whole of RFC 8446 section 7.1 is built from. `tlskey.hkdf_expand_label` is the structured wrapper the specification puts over expand, and getting that structure wrong is what this package's key-schedule tests exist to catch. |
+| [crypto-nv](https://novo-lang.org/packages/crypto-nv) | SHA-256 and SHA-384 for the transcript hash, HMAC, AES and AES-GCM for the record layer, and `digest.ct_eq` for the `Finished` comparison — the one comparison in the handshake an attacker gets to iterate against. |
+| asn1-nv | DER: SubjectPublicKeyInfo, and the conversion between the DER ECDSA signature TLS 1.3 carries and the fixed-width form p256-nv works in. |
+| x509-nv | The certificate parser, the extensions, names, and the path rules `tlscert.verify_chain` is built on. The signatures are checked here, link by link, by the caller's checker. |
+| rsa-nv | RSASSA-PSS and PKCS#1 v1.5 verification, for certificates and CertificateVerify. |
 | [x25519-nv](https://novo-lang.org/packages/x25519-nv) | The key exchange every TLS 1.3 deployment actually uses, and the only group this package's default offer names first. |
-| [p256-nv](https://novo-lang.org/packages/p256-nv) | The secp256r1 key exchange, for deployments that require a NIST curve. |
+| [p256-nv](https://novo-lang.org/packages/p256-nv) | The secp256r1 key exchange, and ECDSA over P-256 for certificates, CertificateVerify and a server's own signature. |
 | calendar-nv | Civil dates, for the certificate validity window. |
 | base64-nv | PEM, which is base64 with a header and a footer. `tlsconn.roots_from_pem` is how a caller's trust store gets from a file into a root store. |
 | [chacha20-nv](https://novo-lang.org/packages/chacha20-nv) | ChaCha20-Poly1305, for `TLS_CHACHA20_POLY1305_SHA256`. |
@@ -260,8 +267,9 @@ the compiler checks.
 
 It owns its cryptographic providers behind a trait with two implementations
 underneath. Here the signature checker is the caller's and the key exchange is
-an action, because those providers do not exist yet and a design that assumed
-one would have to be unpicked when they arrive.
+an action, so a secure element that will not export a key is an ordinary case;
+the package ships one checker, `tlscert.native_checker`, and `tlsconn` answers
+the actions from keys it holds.
 
 Its root certificate store can be loaded from a compiled-in copy of Mozilla's
 list. Here that list is not this package's to ship.
@@ -273,49 +281,31 @@ state machines to keep in agreement.
 
 ## Implementation status
 
-| Item | Implemented |
+Everything the module tables above and the entry points name is tested. These
+are NOT IMPLEMENTED:
+
+| Item | State |
 | --- | --- |
-| `tlsrec` — `TlsContentKind`, `TlsRecordHead`, `TlsRecordStep`, `TlsRecordReader`, `TlsRecordFault` | types only |
-| `tlsrec.TLS_RECORD_HEADER_BYTES`, `.TLS_PLAINTEXT_MAX`, `.TLS_CIPHERTEXT_MAX`, `.TLS_LEGACY_RECORD_VERSION` | yes (they are constants) |
-| `tlsrec.kind_code`, `.kind_of_code`, `.reader`, `.reader_with`, `.feed`, `.take`, `.pending_len`, `.fragment_of` | no |
-| `tlsrec.head_at`, `.write_head_into`, `.inner_kind`, `.inner_len`, `.pad_into`, `.ciphertext_len`, `.is_legacy_version`, `.limit_for`, the `message` implementation | no |
-| `tlssuite` — `TlsCipherSuite`, `TlsAeadFault` | types only |
-| `tlssuite.suite_code`, `.suite_of_code`, `.suite_name`, `.suite_hash`, `.suite_key_bytes`, `.suite_iv_bytes`, `.suite_tag_bytes` | no |
-| `tlssuite.suite_is_available`, `.default_suites`, `.known_suites`, `.sequence_limit` | no |
-| `tlssuite.record_nonce`, `.record_aad`, `.seal_into`, `.open_into`, the `message` implementation | no |
-| `tlsmsg` — `TlsRole`, `TlsMsgKind`, `TlsNamedGroup`, `TlsSigScheme`, `TlsExtKind`, `TlsExtension`, `TlsKeyShareEntry`, `TlsClientHello`, `TlsServerHello`, `TlsCertEntry`, `TlsCertificateMsg`, `TlsCertVerifyMsg`, `TlsTicket`, `TlsMsgLimits`, `TlsMsgFault` | types only |
-| `tlsmsg.msg_kind_code`, `.msg_kind_of_code`, `.group_code`, `.group_of_code`, `.group_key_bytes`, `.group_is_available`, `.default_groups` | no |
-| `tlsmsg.scheme_code`, `.scheme_of_code`, `.default_schemes`, `.ext_kind_code`, `.ext_kind_of_code`, `.extension_by_kind` | no |
-| `tlsmsg.default_limits`, `.embedded_limits`, `.msg_head_at` | no |
-| `tlsmsg.parse_client_hello`, `.parse_server_hello`, `.parse_encrypted_extensions`, `.parse_certificate`, `.parse_certificate_verify`, `.parse_finished`, `.parse_ticket`, `.parse_key_update` | no |
-| `tlsmsg.write_client_hello`, `.write_server_hello`, `.write_encrypted_extensions`, `.write_certificate`, `.write_certificate_verify`, `.write_finished`, `.write_key_update` | no |
-| `tlsmsg.is_hello_retry_request`, `.hello_retry_random`, `.selected_version`, `.server_name_of`, `.alpn_pick`, `.verify_context` | no |
-| `tlsmsg.server_name_extension`, `.alpn_extension`, `.key_share_extension`, `.supported_versions_extension`, the `message` implementation | no |
-| `tlskey` — `TlsTranscript`, `TlsSecrets`, `TlsTrafficKeys`, `TlsKeyFault` | types only |
-| `tlskey.TLS_LABEL_PREFIX`, `.TLS_MESSAGE_HASH_TYPE` | yes (they are constants) |
-| `tlskey.transcript`, `.transcript_update`, `.transcript_hash`, `.transcript_len`, `.transcript_replace`, `.empty_transcript_hash` | no |
-| `tlskey.hkdf_expand_label`, `.derive_secret`, `.schedule`, `.with_psk`, `.without_psk`, `.with_shared_secret` | no |
-| `tlskey.advance_to_handshake`, `.advance_to_application`, `.handshake_secret_of`, `.traffic_secret_of`, `.traffic_keys`, `.next_sequence` | no |
-| `tlskey.finished_key`, `.finished_verify`, `.finished_matches`, `.resumption_secret`, `.ticket_psk`, `.update_traffic_secret`, `.exporter`, the `message` implementation | no |
-| `tlscert` — `TlsRootStore`, `TlsCertLimits`, `TlsVerified`, `TlsVerifyFault`, `TlsSigCheck[e]`, `TlsFnSigCheck` | types only |
-| `tlscert.checker_of`, `.no_checker`, `.root_store`, `.empty_root_store`, `.root_count`, `.default_cert_limits`, `.embedded_cert_limits` | no |
-| `tlscert.name_matches`, `.wildcard_matches`, `.dns_names_of`, `.valid_at`, `.is_ca`, `.path_len_of`, `.allows_server_auth`, `.allows_client_auth` | no |
-| `tlscert.signed_data`, `.signature_scheme_of`, `.signature_of`, `.spki_of`, `.issued_by` | no |
-| `tlscert.verify_chain`, `.verify_handshake_signature`, `.schemes_supported`, both implementations | no |
-| `tlshs` — `TlsClientConfig`, `TlsServerConfig`, `TlsHsState`, `TlsAlert`, `TlsAction`, `TlsStep`, `TlsSession`, `TlsHsFault` | types only |
-| `tlshs.client_config`, `.with_alpn`, `.with_suites`, `.with_groups`, `.with_schemes`, `.with_limits` | no |
-| `tlshs.server_config`, `.with_server_alpn`, `.with_client_auth`, `.with_server_schemes` | no |
-| `tlshs.client`, `.server`, `.begin`, `.feed`, `.take_outgoing`, `.take_plaintext` | no |
-| `tlshs.pending_chain`, `.pending_key_exchange`, `.pending_signature_input` | no |
-| `tlshs.supply_shared_secret`, `.supply_certificate_verdict`, `.supply_signature` | no |
-| `tlshs.send_application_data`, `.request_key_update`, `.close`, `.abort` | no |
-| `tlshs.state_of`, `.alpn_of`, `.suite_of`, `.peer_chain_of`, `.is_handshake_done`, `.tickets_of` | no |
-| `tlshs.alert_code`, `.alert_of_code`, `.is_fatal`, the `message` implementation | no |
-| `tlsconn` — `TlsBytePipe[e]`, `TlsTcpPipe`, `TlsConn`, `TlsConnFault` | types only |
-| `tlsconn.dial`, `.accept`, `.handshake_over`, `.send`, `.recv`, `.close` | no |
-| `tlsconn.now_civil`, `.system_roots`, `.roots_from_pem`, `.certificates_from_pem`, `.certificates_to_pem` | no |
-| `tlsconn.alpn_of`, `.suite_of`, `.peer_chain_of`, `.session_of`, `.stream_of`, `.pipe_of` | no |
-| `tlsconn` — the byte pipe implementation and the `message` implementation | no |
+| `tlssuite`: TLS_AES_128_CCM_SHA256 | NOT IMPLEMENTED (named only) |
+| `tlscert`: ECDSA P-384, Ed25519 and RSA with SHA-512 signatures | NOT IMPLEMENTED |
+| `tlshs`: client certificates, pre-shared keys, resumption, 0-RTT | NOT IMPLEMENTED |
+| `tlsconn`: RSA signing for a server | NOT IMPLEMENTED |
+| `tlskey`: the resumption secret and the ticket PSK | derived and checked against RFC 8448 section 3; the handshake does not use them |
+
+What the tests check, and against what:
+
+- RFC 8448 section 3 (the 1-RTT handshake): every secret, key, IV and Finished
+  value, the client's Finished, application data and alert records byte for
+  byte, and the server's ServerHello and encrypted flight byte for byte.
+- RFC 8448 section 5: the HelloRetryRequest transcript rewrite.
+- SHA-384, KeyUpdate and the exporter against Python's `hmac` and `hashlib`.
+- Sealed records against Python's `cryptography`.
+- Certificate chains made with Python's `cryptography`, each broken in one way.
+- OpenSSL 3.0 as server and as client over loopback, for the three suites,
+  ECDSA and RSA certificates, HelloRetryRequest and KeyUpdate.
+
+Measured line coverage over `src/` is 100% (`bash tests/coverage.sh`), with
+`cov: skip` on regions that cannot be reached, each saying why.
 
 ## Licence
 

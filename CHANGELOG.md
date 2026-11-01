@@ -5,6 +5,51 @@ All notable changes to tls-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.0 — 2026-11-01
+
+The first implementation: every function has a body.
+
+### Added
+
+- The record layer, the three AEAD suites (AES-128-GCM, AES-256-GCM,
+  ChaCha20-Poly1305), the key schedule, the handshake message codecs,
+  the client and server handshake with HelloRetryRequest, KeyUpdate,
+  close_notify and alerts, chain validation over x509-nv with the
+  caller's signature checker, and the connection over a socket.
+- `tlscert.native_checker`: ECDSA P-256, RSASSA-PSS and PKCS#1 v1.5
+  over p256-nv and rsa-nv.
+- `tlsconn.TlsKeyHolder`, `fresh_keys`, `holder_shares`, `key_update`,
+  `civil_of_unix`, `system_root_paths`.
+- `tlshs.TlsCheckSignature` action, `supply_signature_verdict`,
+  `pending_signature_check`, `alert_for_fault`, `state_name`,
+  `with_tickets`, `with_server_suites`, `with_server_groups`,
+  `with_ee_extensions`.
+- `tlsmsg.lift_client_hello`, `lift_server_hello`, `offers_tls13`,
+  `alpn_names`, the extension builders, and the three RSASSA-PKCS1-v1_5
+  signature schemes.
+
+### Changed — breaking
+
+- `tlsrec.feed` takes `Bytes` and answers a reader; `take` answers a
+  `TlsRecordTake`; `close_reader` is new. The reader is a value.
+- `Cursor` parameters are `var dst: Cursor`; `out: Bytes` parameters are
+  `var out: Bytes`. `tlskey.exporter` takes no transcript.
+- `tlshs.feed` takes `Bytes`. A `TlsSession` is changed in place and its
+  fields are `var`; its field list changed.
+- `tlsconn.dial`, `accept`, `send`, `recv`, `close` carry `[io, net]` (and
+  `[time, rand]` for the first two). `accept` takes the server's signing
+  secret and `handshake_over` takes a `TlsKeyHolder`.
+- `TlsSecrets`, `TlsKeyFault`, `TlsMsgFault`, `TlsHsState`, `TlsAction`,
+  `TlsSigScheme` and `TlsServerConfig` gain members.
+- The package depends on crypto-nv 0.1.8 and hkdf-nv 0.1.1 (SHA-384,
+  AES-GCM, HkdfSha384); several dependencies are TEMP path dependencies
+  until their next versions are published.
+
+### Not built
+
+- AES-128-CCM, client certificates, pre-shared keys and resumption,
+  0-RTT, RSA signing, ECDSA P-384 and Ed25519.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.

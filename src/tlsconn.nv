@@ -1,21 +1,27 @@
 // tlsconn.nv — the half that touches the machine: a socket, a clock,
 // and one function that reads the platform's trust store off disk.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THIS IS THE ONLY MODULE IN THE PACKAGE WITH AN EFFECT ROW.  Six
 // modules under `src/` are `[]` throughout; everything that performs
 // anything is here, and it is about two hundred lines of pumping.  That
 // ratio is the argument for the `tls-core-nv` row the README makes.
 //
-// THREE ROWS, AND EACH ONE IS ONE THING.  `[net]` is `std.net`'s, for
-// the socket.  `[time]` is `now_civil`'s, and `now_civil` exists
-// because a certificate's validity window is checked against an instant
-// and `tlscert` has no clock — one function in the package reads one,
-// and it is named after what it does.  `[fs]` is `system_roots`'s
-// alone, for the platform's certificate bundle: a file on Linux, and a
-// different file on every distribution.  A caller that supplies its own
-// roots never touches that function and never pays for it.
+// FOUR ROWS, AND EACH ONE IS ONE THING.  `[io, net]` is `std.net`'s
+// TcpStream, for the socket.  `[time]` is `now_civil`'s, and
+// `now_civil` exists because a certificate's validity window is checked
+// against an instant and `tlscert` has no clock — one function in the
+// package reads one, and it is named after what it does.  `[rand]` is
+// `fresh_keys`' alone: the ephemeral keys and the hello random come
+// from the operating system's generator there and nowhere else.
+// `[fs]` is `system_roots`'s alone, for the platform's certificate
+// bundle: a file on Linux, and a different file on every distribution.
+// A caller that supplies its own roots never touches that function and
+// never pays for it.
+//
+// THE PRIVATE KEYS ARE THE HOST'S.  `tlshs` asks for a shared secret
+// and for a signature and never sees a private key; `TlsKeyHolder` is
+// where this module keeps the ones it generates or is handed, and
+// `handshake_over` answers the session's questions from it.
 //
 // THE CONNECTION API IS THE SHAPE `std.tls` ALREADY HAS, ON PURPOSE.
 // `dial`, `send`, `recv`, `close` — because postgres-nv, smtp-nv,
@@ -35,6 +41,18 @@
 // this package serves a consumer whose bytes do not come from
 // `std.net` at all.
 
+use std.bytes
+use std.list
+use std.str
+use std.fs
+use std.crypto
+use std.time
+use civil
+use base64
+use hashing
+use x25519
+use p256
+use asn1pkix
 use tlscert
 use tlshs
 use tlsmsg
@@ -58,7 +76,19 @@ pub trait TlsBytePipe[e]
 pub struct TlsTcpPipe
     stream: TcpStream
 
-// An established TLS connection: a session and the pipe under it.
+// The private keys behind a session: the ephemeral key of each group
+// this module can complete, and the signing key of a server's
+// certificate.  Empty `Bytes` means the key is not held.
+pub struct TlsKeyHolder
+    // The X25519 secret scalar, 32 bytes.
+    x25519_secret: Bytes
+    // The P-256 secret scalar, 32 bytes.
+    p256_secret: Bytes
+    // The ECDSA P-256 secret scalar of the server certificate's key.
+    signing_secret: Bytes
+
+// An established TLS connection: a session, the pipe under it, and
+// whether the peer has said it is done.
 pub struct TlsConn
     session: TlsSession
     pipe: TlsTcpPipe
@@ -87,61 +117,303 @@ pub enum TlsConnFault
     TlsConnNoSystemRoots(tried: Str)
     // A PEM block that is not base64, or has no certificate in it.
     TlsConnBadPem(at_line: Int)
-    // The handshake wanted a signature or a key exchange and this
-    // module has no primitive for it.  See the README: ECDSA and RSA
-    // signature verification are not on the grid, so a caller supplies
-    // a `TlsSigCheck` and `dial` refuses without one.
+    // The handshake wanted a signature or a key exchange this module
+    // cannot perform with the keys it holds.
     TlsConnNoSigChecker(scheme: TlsSigScheme)
+
+// ── Keys ────────────────────────────────────────────────────────────
+
+// Keys for one connection: a fresh X25519 secret and a fresh P-256
+// secret from the operating system's generator, and the signing secret
+// the caller passes (empty for a client).
+pub fn fresh_keys(signing_secret: Bytes) -> TlsKeyHolder [rand]
+    var x = bytes.from_str(crypto.rand_bytes(32))
+    var pk = bytes.from_str(crypto.rand_bytes(32))
+    // A P-256 scalar is 1 to n-1; a random 32-byte string is outside
+    // that with probability about 2^-32, and one byte clears it.
+    bytes.set_u8(pk, 0, 1)
+    TlsKeyHolder { x25519_secret: x, p256_secret: pk, signing_secret: bytes.clone(signing_secret) }
+
+// The public halves, as key shares: X25519 first when held, then P-256.
+pub fn holder_shares(h: TlsKeyHolder) -> [TlsKeyShareEntry] []
+    var out: [TlsKeyShareEntry] = []
+    if bytes.len(h.x25519_secret) == 32
+        match x25519.secret_key_from_bytes(bytes.to_byte_list(h.x25519_secret))
+            Ok(k) => list.push(out, TlsKeyShareEntry { group: TlsX25519Group,
+                key_exchange: bytes.from_byte_list(x25519.scalar_mult_base(k)) })
+            // cov: skip — an X25519 secret of 32 bytes is always accepted
+            Err(_) => out = out
+    if bytes.len(h.p256_secret) == 32
+        match p256.secret_key_from_bytes(bytes.to_byte_list(h.p256_secret))
+            Ok(k) => match p256.key_pair_from_secret(k)
+                Ok(pair) => list.push(out, TlsKeyShareEntry { group: TlsSecp256r1Group,
+                    key_exchange: p256_point(pair.public) })
+                // cov: skip — a secret scalar that was accepted always has a key pair
+                Err(_) => out = out
+            Err(_) => out = out
+    out
+
+// SEC 1 uncompressed point: 04 || X || Y.
+fn p256_point(k: PublicKey) -> Bytes
+    bytes.u8(4) + bytes.from_byte_list(p256.public_key_bytes(k))
+
+// The shared secret of the held key for `group` and the peer's share,
+// or nothing when no key is held or the peer's value is refused.
+fn shared_secret(h: TlsKeyHolder, peer: TlsKeyShareEntry) -> ?Bytes
+    match peer.group
+        TlsX25519Group => shared_x25519(h, peer.key_exchange)
+        TlsSecp256r1Group => shared_p256(h, peer.key_exchange)
+        _ => None
+
+fn shared_x25519(h: TlsKeyHolder, peer_key: Bytes) -> ?Bytes
+    if bytes.len(h.x25519_secret) != 32
+        return None
+    let secret = match x25519.secret_key_from_bytes(bytes.to_byte_list(h.x25519_secret))
+        Ok(k) => k
+        // cov: skip — an X25519 secret of 32 bytes is always accepted
+        Err(_) => return None
+    let peer = match x25519.public_key_from_bytes(bytes.to_byte_list(peer_key))
+        Ok(k) => k
+        Err(_) => return None
+    match x25519.diffie_hellman(secret, peer)
+        Ok(shared) => Some(bytes.from_byte_list(shared))
+        Err(_) => None
+
+fn shared_p256(h: TlsKeyHolder, peer_key: Bytes) -> ?Bytes
+    if bytes.len(h.p256_secret) != 32 or bytes.len(peer_key) != 65 or (bytes.byte_at(peer_key, 0) ?? 0) != 4
+        return None
+    let secret = match p256.secret_key_from_bytes(bytes.to_byte_list(h.p256_secret))
+        Ok(k) => k
+        Err(_) => return None
+    let peer = match p256.public_key_from_bytes(bytes.to_byte_list(bytes.slice(peer_key, 1, 33)),
+                                                bytes.to_byte_list(bytes.slice(peer_key, 33, 65)))
+        Ok(k) => k
+        // cov: skip — public_key_from_bytes takes the two 32-byte halves without range checks, and ecdh refuses a bad point
+        Err(_) => return None
+    match p256.ecdh(secret, peer)
+        Ok(shared) => Some(bytes.from_byte_list(shared))
+        Err(_) => None
+
+// An ECDSA P-256 signature over `message` (SHA-256), DER encoded as
+// TLS 1.3 carries it, or nothing when the key is not held.
+fn sign_ecdsa(h: TlsKeyHolder, message: Bytes) -> ?Bytes
+    if bytes.len(h.signing_secret) != 32
+        return None
+    let secret = match p256.secret_key_from_bytes(bytes.to_byte_list(h.signing_secret))
+        Ok(k) => k
+        Err(_) => return None
+    let rs = match p256.ecdsa_sign(secret, bytes.to_byte_list(hashing.sha256(message)))
+        Ok(v) => bytes.from_byte_list(v)
+        // cov: skip — the digest is 32 bytes and the scalar was accepted, the only refusals of ecdsa_sign
+        Err(_) => return None
+    match asn1pkix.ecdsa_signature_der(bytes.slice(rs, 0, 32), bytes.slice(rs, 32, 64))
+        Ok(der) => Some(der)
+        // cov: skip — r and s are 32 bytes each, the only widths the DER encoder takes
+        Err(_) => None
+
+// ── The pump ────────────────────────────────────────────────────────
 
 // Open a TLS connection over a fresh TCP socket.
 //
-// `[net]` for the socket, `[time]` for the certificate validity window.
-// The checker is an argument for the reason the README's "What is
-// missing" section gives: no signature verification for ECDSA or RSA
-// exists on this grid, so there is nothing sensible to default to and a
-// default that accepted every chain would be the worst possible one.
+// Fresh keys and a fresh hello random come from the operating system's
+// generator (`[rand]`); the instant for certificate dates is the wall
+// clock (`[time]`).  The checker is an argument so a caller can pass
+// `tlscert.native_checker()` or one of its own.
 pub fn dial(host: Str, port: Int, cfg: TlsClientConfig,
-            checker: TlsFnSigCheck) -> Result<TlsConn, TlsConnFault> [net, time]
-    todo("tls-nv.tlsconn.dial")
+            checker: TlsFnSigCheck) -> Result<TlsConn, TlsConnFault> [io, net, time, rand]
+    let stream = match TcpStream.connect(host, port)
+        Some(s) => s
+        None => return Err(TlsConnDialFailed(host, port))
+    let keys = fresh_keys(bytes.zeros(0))
+    let session = tlshs.client(cfg, bytes.from_str(crypto.rand_bytes(32)), holder_shares(keys))
+    let pipe = pipe_of(stream)
+    match handshake_over(pipe, session, now_civil(), checker, keys)
+        Ok(done) => Ok(TlsConn { session: done, pipe: pipe })
+        Err(f) =>
+            pipe.tls_pipe_close()
+            Err(f)
 
-// Complete a server handshake on a socket a listener already accepted.
-pub fn accept(stream: TcpStream, cfg: TlsServerConfig,
-              checker: TlsFnSigCheck) -> Result<TlsConn, TlsConnFault> [net, time]
-    todo("tls-nv.tlsconn.accept")
+// Complete a server handshake on a socket a listener already accepted,
+// signing with the ECDSA P-256 key `signing_secret` of the
+// certificate chain in `cfg`.
+pub fn accept(stream: TcpStream, cfg: TlsServerConfig, checker: TlsFnSigCheck,
+              signing_secret: Bytes) -> Result<TlsConn, TlsConnFault> [io, net, time, rand]
+    let keys = fresh_keys(signing_secret)
+    let session = tlshs.server(cfg, bytes.from_str(crypto.rand_bytes(32)), holder_shares(keys))
+    let pipe = pipe_of(stream)
+    match handshake_over(pipe, session, now_civil(), checker, keys)
+        Ok(done) => Ok(TlsConn { session: done, pipe: pipe })
+        Err(f) =>
+            pipe.tls_pipe_close()
+            Err(f)
 
 // Pump a handshake to completion over a caller's own pipe.
 //
-// Effect-polymorphic over the PIPE, and the pipe only: costs `[io,
-// net]` over a TCP stream and nothing at all over a recorded
-// transcript.  The checker is `tlscert.TlsFnSigCheck`, which costs
-// nothing, because SPEC § 5.6 gives a function ONE effect parameter and
-// this one has spent it on the pipe.  A caller whose verification costs
-// something drives `tlshs` and `tlscert.verify_chain` directly, where
-// the parameter is free — the README's "Where a row wanted to widen"
-// section is about exactly this.
+// Effect-polymorphic over the PIPE, and the pipe only.  The checker is
+// `tlscert.TlsFnSigCheck`, which costs nothing, because SPEC 5.6 gives a
+// function ONE effect parameter and this one has spent it on the pipe.
+// A caller whose verification costs something drives `tlshs` and
+// `tlscert.verify_chain` directly, where the parameter is free.
 //
 // The instant is an argument rather than read here, so a test drives a
 // whole handshake against a recorded transcript with no clock and no
-// socket and gets the same answer every run.
+// socket and gets the same answer every run.  A session that has not
+// begun is begun here; one that has is continued.
+//
+// When the session refuses something, the matching alert is sent
+// before the refusal is answered.
 pub fn handshake_over<P: TlsBytePipe[e]>(pipe: P, s: TlsSession, at: CivilDateTime,
-                                         checker: TlsFnSigCheck) -> Result<TlsSession, TlsConnFault> [e]
-    todo("tls-nv.tlsconn.handshake_over")
+                                         checker: TlsFnSigCheck,
+                                         keys: TlsKeyHolder) -> Result<TlsSession, TlsConnFault> [e]
+    var step = if s.state == TlsStart
+        tlshs.begin(s)
+    else
+        tlshs.feed(s, bytes.zeros(0))
+    var leaf_spki = bytes.zeros(0)
+    var guard = 0
+    while guard < 100000
+        guard = guard + 1
+        match step
+            Err(f) => return refuse(pipe, s, f)
+            Ok(st) =>
+                match st.action
+                    TlsSendBytes(_) =>
+                        send_all(pipe, s)!
+                        step = tlshs.feed(s, bytes.zeros(0))
+                    TlsWantMoreBytes(least) =>
+                        let data = match pipe.tls_pipe_recv(16640 + 5 + least)
+                            Ok(d) => d
+                            Err(_) => return Err(TlsConnPipeFailed("receive failed"))
+                        if bytes.len(data) == 0
+                            return Err(TlsConnTruncatedHandshake(s.state))
+                        step = tlshs.feed(s, data)
+                    TlsPerformKeyExchange(_) =>
+                        let peer = tlshs.pending_key_exchange(s) ?? TlsKeyShareEntry { group: TlsUnknownGroup(0), key_exchange: bytes.zeros(0) }
+                        match shared_secret(keys, peer)
+                            Some(shared) => step = tlshs.supply_shared_secret(s, shared)
+                            None => return refuse(pipe, s, TlsHsNotOffered("a key exchange this host can complete"))
+                    TlsCheckCertificate(_) =>
+                        let verdict = tlscert.verify_chain(tlshs.pending_chain(s), s.ccfg.server_name, at,
+                                                           s.ccfg.roots, checker, s.ccfg.cert_limits)
+                        match verdict
+                            Ok(v) =>
+                                leaf_spki = bytes.clone(v.leaf_spki)
+                                step = tlshs.supply_certificate_verdict(s, None)
+                            Err(f) => step = tlshs.supply_certificate_verdict(s, Some(f))
+                    TlsCheckSignature(_) =>
+                        let req = match tlshs.pending_signature_check(s)
+                            Some(r) => r
+                            // cov: skip — a TlsCheckSignature action comes with its request
+                            None => return Err(TlsConnPipeFailed("no signature to check"))
+                        let verdict = tlscert.verify_handshake_signature(checker, leaf_spki, req.signer, req.scheme,
+                                                                         req.transcript_hash, req.signature)
+                        match verdict
+                            Ok(_) => step = tlshs.supply_signature_verdict(s, None)
+                            Err(f) => step = tlshs.supply_signature_verdict(s, Some(f))
+                    TlsSignTranscript(scheme) =>
+                        let input = tlshs.pending_signature_input(s) ?? bytes.zeros(0)
+                        match sign_ecdsa(keys, input)
+                            Some(sig) => step = tlshs.supply_signature(s, sig)
+                            None => return Err(TlsConnNoSigChecker(scheme))
+                    // Application data is only delivered once the handshake is done;
+                    // it waits in the session for tlsconn.recv.
+                    TlsDeliverPlaintext(_) => return Ok(s)
+                    TlsHandshakeDone => return Ok(s)
+                    // cov: skip — the done signal is answered before a close seen in the same flight
+                    TlsPeerClosed => return Err(TlsConnClosed)
+    // cov: skip — every pass of the loop either returns or moves the session on
+    Err(TlsConnPipeFailed("the handshake did not finish"))
+
+// Put everything the session has queued on the pipe.
+fn send_all<P: TlsBytePipe[e]>(pipe: P, s: TlsSession) -> Result<Int, TlsConnFault> [e]
+    let (_, out) = tlshs.take_outgoing(s)
+    var at = 0
+    while at < bytes.len(out)
+        match pipe.tls_pipe_send(bytes.slice(out, at, bytes.len(out)))
+            Ok(n) =>
+                if n <= 0
+                    return Err(TlsConnPipeFailed("send made no progress"))
+                at = at + n
+            Err(_) => return Err(TlsConnPipeFailed("send failed"))
+    Ok(at)
+
+// The session refused something: send the alert, answer the fault.
+fn refuse<P: TlsBytePipe[e]>(pipe: P, s: TlsSession, f: TlsHsFault) -> Result<TlsSession, TlsConnFault> [e]
+    let alert = tlshs.alert_for_fault(f)
+    if aborted(tlshs.abort(s, alert))
+        let _ = send_all(pipe, s)
+    match f
+        TlsHsCertFault(c) => Err(TlsConnCertificateFault(c))
+        _ => Err(TlsConnHandshakeFault(f))
+
+fn aborted(r: Result<TlsStep, TlsHsFault>) -> Bool
+    match r
+        Ok(_) => true
+        // cov: skip — abort fails only past the sequence ceiling, which a handshake does not reach
+        Err(_) => false
+
+// ── Using a connection ──────────────────────────────────────────────
 
 // Send application data.
-pub fn send(c: TlsConn, data: Bytes) -> Result<Int, TlsConnFault> [net]
-    todo("tls-nv.tlsconn.send")
+pub fn send(c: TlsConn, data: Bytes) -> Result<Int, TlsConnFault> [io, net]
+    match tlshs.send_application_data(c.session, data)
+        Err(f) => Err(TlsConnHandshakeFault(f))
+        Ok(_) =>
+            match send_all(c.pipe, c.session)
+                Ok(_) => Ok(bytes.len(data))
+                Err(f) => Err(f)
 
 // Read up to `max` bytes of application data.
 //
 // `TlsConnClosed` on a clean close rather than an empty answer, because
 // an empty answer is what a truncation attack looks like and the
-// difference is the whole reason close_notify exists.
-pub fn recv(c: TlsConn, max: Int) -> Result<Bytes, TlsConnFault> [net]
-    todo("tls-nv.tlsconn.recv")
+// difference is the whole reason close_notify exists.  A pipe that
+// ends without close_notify is `TlsConnPipeFailed`.
+pub fn recv(c: TlsConn, max: Int) -> Result<Bytes, TlsConnFault> [io, net]
+    var guard = 0
+    while guard < 100000
+        guard = guard + 1
+        let held = c.session.plaintext
+        if bytes.len(held) > 0
+            let n = if bytes.len(held) < max then bytes.len(held) else max
+            var sess = c.session
+            sess.plaintext = bytes.slice(held, n, bytes.len(held))
+            return Ok(bytes.slice(held, 0, n))
+        if c.session.peer_closed
+            return Err(TlsConnClosed)
+        let data = match c.pipe.tls_pipe_recv(16640 + 5)
+            Ok(d) => d
+            // cov: skip — TcpStream.read answers an empty read for a socket the peer reset, so a transport error does not reach here
+            Err(_) => return Err(TlsConnPipeFailed("receive failed"))
+        if bytes.len(data) == 0
+            return Err(TlsConnPipeFailed("the connection ended without close_notify"))
+        match tlshs.feed(c.session, data)
+            Err(f) =>
+                let _ = tlshs.abort(c.session, tlshs.alert_for_fault(f))
+                send_all(c.pipe, c.session)!
+                return Err(TlsConnHandshakeFault(f))
+            Ok(_) => send_all(c.pipe, c.session)!
+    // cov: skip — every pass of the loop either returns or moves the session on
+    Err(TlsConnPipeFailed("nothing arrived"))
+
+// Send a KeyUpdate, ratcheting the write key; `ask_peer` asks the peer
+// to ratchet its own.
+pub fn key_update(c: TlsConn, ask_peer: Bool) -> Result<Int, TlsConnFault> [io, net]
+    match tlshs.request_key_update(c.session, ask_peer)
+        Err(f) => Err(TlsConnHandshakeFault(f))
+        Ok(_) => send_all(c.pipe, c.session)
 
 // Send close_notify and close the socket.
-pub fn close(c: TlsConn) -> ?TlsConnFault [net]
-    todo("tls-nv.tlsconn.close")
+pub fn close(c: TlsConn) -> ?TlsConnFault [io, net]
+    var fault: ?TlsConnFault = None
+    match tlshs.close(c.session)
+        Err(f) => fault = Some(TlsConnHandshakeFault(f))
+        Ok(_) =>
+            match send_all(c.pipe, c.session)
+                Err(f) => fault = Some(f)
+                Ok(_) => fault = None
+    c.pipe.tls_pipe_close()
+    fault
 
 // The wall clock as a civil date and time, UTC.
 //
@@ -149,7 +421,24 @@ pub fn close(c: TlsConn) -> ?TlsConnFault [net]
 // `[time]` appears in the manifest at all.  `tlscert.valid_at` takes
 // the instant it answers.
 pub fn now_civil() -> CivilDateTime [time]
-    todo("tls-nv.tlsconn.now_civil")
+    civil_of_unix(time.unix_ts(time.now()))
+
+// A Unix time, in seconds, as a civil date and time in UTC.
+pub fn civil_of_unix(secs: Int) -> CivilDateTime []
+    var days = secs / 86400
+    var rem = secs % 86400
+    if rem < 0
+        days = days - 1
+        rem = rem + 86400
+    let t = match civil.time_of(rem / 3600, (rem % 3600) / 60, rem % 60, 0)
+        Ok(v) => v
+        // cov: skip — the seconds of a day are 0 to 86399, which time_of accepts
+        Err(_) => civil.midnight()
+    civil.datetime(civil.date_from_epoch_day(days), t)
+
+// Where the platform keeps its certificate bundle, in the order tried.
+pub fn system_root_paths() -> [Str] []
+    ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"]
 
 // The platform's certificate bundle, read off disk.
 //
@@ -162,82 +451,128 @@ pub fn now_civil() -> CivilDateTime [time]
 // empty store a caller believed was the system's trusts nothing
 // silently.
 pub fn system_roots() -> Result<TlsRootStore, TlsConnFault> [fs]
-    todo("tls-nv.tlsconn.system_roots")
+    roots_from_files(system_root_paths())
+
+// The root store in the first of these PEM files that exists and has
+// something in it.
+pub fn roots_from_files(paths: [Str]) -> Result<TlsRootStore, TlsConnFault> [fs]
+    for path in paths
+        let pem = fs.read(path) ?? ""
+        if pem != ""
+            return roots_from_pem(pem)
+    Err(TlsConnNoSystemRoots(list.join(paths, ", ")))
 
 // A root store from PEM text a caller already holds.
 //
-// `[]`: the decoding is base64-nv's and the parsing is asn1-nv's, and
+// `[]`: the decoding is base64-nv's and the parsing is x509-nv's, and
 // neither of them reads anything.
 pub fn roots_from_pem(pem: Str) -> Result<TlsRootStore, TlsConnFault> []
-    todo("tls-nv.tlsconn.roots_from_pem")
+    let ders = certificates_from_pem(pem)!
+    Ok(tlscert.root_store(ders))
 
 // The DER certificates in a PEM document, in order.
 pub fn certificates_from_pem(pem: Str) -> Result<[Bytes], TlsConnFault> []
-    todo("tls-nv.tlsconn.certificates_from_pem")
+    var out: [Bytes] = []
+    var body = ""
+    var inside = false
+    var line_no = 0
+    for raw in str.split(pem, "\n")
+        line_no = line_no + 1
+        let line = str.trim(raw)
+        if line == "-----BEGIN CERTIFICATE-----"
+            inside = true
+            body = ""
+        elif line == "-----END CERTIFICATE-----"
+            if not inside
+                return Err(TlsConnBadPem(line_no))
+            match base64.decode(body, B64Standard)
+                Ok(der) => list.push(out, bytes.clone(der))
+                Err(_) => return Err(TlsConnBadPem(line_no))
+            inside = false
+        elif inside
+            body = body + line
+    if inside
+        return Err(TlsConnBadPem(line_no))
+    Ok(out)
 
 // Render DER certificates as PEM.
 pub fn certificates_to_pem(ders: [Bytes]) -> Str []
-    todo("tls-nv.tlsconn.certificates_to_pem")
+    var out = ""
+    for der in ders
+        let text = base64.encode(der, B64Standard, B64Padded)
+        out = out + "-----BEGIN CERTIFICATE-----\n"
+        var at = 0
+        while at < str.len(text)
+            var stop = at + 64
+            if stop > str.len(text)
+                stop = str.len(text)
+            out = out + str.slice(text, at, stop) + "\n"
+            at = stop
+        out = out + "-----END CERTIFICATE-----\n"
+    out
 
 // The protocol ALPN agreed on.
 pub fn alpn_of(c: TlsConn) -> ?Str []
-    todo("tls-nv.tlsconn.alpn_of")
+    tlshs.alpn_of(c.session)
 
 // The cipher suite in use.
 pub fn suite_of(c: TlsConn) -> ?TlsCipherSuite []
-    todo("tls-nv.tlsconn.suite_of")
+    tlshs.suite_of(c.session)
 
 // The peer's certificate chain, leaf first.
 pub fn peer_chain_of(c: TlsConn) -> [Bytes] []
-    todo("tls-nv.tlsconn.peer_chain_of")
+    tlshs.peer_chain_of(c.session)
 
 // The session inside, for a caller that wants to drive it directly.
 pub fn session_of(c: TlsConn) -> TlsSession []
-    todo("tls-nv.tlsconn.session_of")
+    c.session
 
 // The socket inside, for a caller that has to set an option this
 // package does not wrap.
 pub fn stream_of(c: TlsConn) -> TcpStream []
-    todo("tls-nv.tlsconn.stream_of")
+    c.pipe.stream
 
 // Wrap a TCP stream as a byte pipe.
 pub fn pipe_of(stream: TcpStream) -> TlsTcpPipe []
-    todo("tls-nv.tlsconn.pipe_of")
+    TlsTcpPipe { stream: stream }
 
 // A TCP socket as a byte pipe.
 //
 // `[io, net]`, which is `std.net`'s own row: the send and receive are
 // the socket's, and nothing here adds to them.
-//
-// ```novo ignore
-// use tlsconn
-//
-// fn write(p: TlsTcpPipe, b: Bytes) -> Result<Int, IoError> [io, net]
-//     p.tls_pipe_send(b)
-// ```
 impl TlsBytePipe[io, net] for TlsTcpPipe
     fn tls_pipe_send(self, data: Bytes) -> Result<Int, IoError> [io, net]
-        todo("tls-nv.tlsconn.TlsTcpPipe.tls_pipe_send")
+        self.stream.write(data)
 
     fn tls_pipe_recv(self, max: Int) -> Result<Bytes, IoError> [io, net]
-        todo("tls-nv.tlsconn.TlsTcpPipe.tls_pipe_recv")
+        self.stream.read(max)
 
     fn tls_pipe_close(self) -> ?IoError [io, net]
-        todo("tls-nv.tlsconn.TlsTcpPipe.tls_pipe_close")
+        self.stream.close()
+        None
 
 // What went wrong on a connection, in one line.
 //
 // A named value and not a thread-local string.  `std.tls` answers
 // `?Int` and puts the detail in `last_error()`, which two connections
 // failing in two tasks overwrite for each other; a caller of this
-// module holds its own failure.
-//
-// ```novo ignore
-// use tlsconn
-//
-// fn report(e: TlsConnFault) -> Str
-//     e.message()
-// ```
+// package reads the fault it was handed.
 impl Error for TlsConnFault
     fn message(self) -> Str
-        todo("tls-nv.tlsconn.TlsConnFault.message")
+        match self
+            TlsConnDialFailed(host, port) =>
+                "tls connection: could not connect to ${host}:${port}"
+            TlsConnPipeFailed(detail) =>
+                "tls connection: ${detail}"
+            TlsConnTruncatedHandshake(at) =>
+                "tls connection: the peer closed during the handshake, in state ${tlshs.state_name(at)}"
+            TlsConnHandshakeFault(f) => f.message()
+            TlsConnCertificateFault(f) => f.message()
+            TlsConnClosed =>
+                "tls connection: the peer closed the connection with close_notify"
+            TlsConnNoSystemRoots(tried) =>
+                "tls connection: no certificate bundle found, tried ${tried}"
+            TlsConnBadPem(at_line) =>
+                "tls connection: the PEM is malformed at line ${at_line}"
+            TlsConnNoSigChecker(scheme) =>
+                "tls connection: no key to sign with for scheme ${tlsmsg.scheme_code(scheme)}"

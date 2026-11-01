@@ -1,0 +1,250 @@
+// interop_tests.nv — this package against OpenSSL.
+//
+// Our client against `openssl s_server`, and `openssl s_client` against
+// our server, over loopback TCP: TLS_AES_128_GCM_SHA256 first, then
+// TLS_AES_256_GCM_SHA384 and TLS_CHACHA20_POLY1305_SHA256; an ECDSA
+// P-256 certificate and an RSA certificate (OpenSSL signs the
+// handshake with RSA-PSS); a HelloRetryRequest; KeyUpdate in both
+// directions.
+//
+// Every test skips, and says so, when `openssl` is not installed.  The
+// certificates and keys are made by `openssl req` into a directory of
+// its own under /tmp, and removed at the end.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use std.process
+use std.proc
+use std.time
+use std.fs
+use tlsconn
+use tlshs
+use tlscert
+use tlsmsg
+use tlssuite
+
+fn have_openssl() -> Bool [io]
+    let (_, code) = process.run("openssl version >/dev/null 2>&1")
+    code == 0
+
+fn sh(cmd: Str) -> Str [io]
+    let (out, _) = process.run(cmd)
+    out
+
+// A scratch directory and a certificate of the given kind in it.
+fn make_dir() -> Str [io]
+    str.trim(sh("mktemp -d /tmp/tls-nv-interop.XXXXXX"))
+
+fn make_cert(dir: Str, kind: Str) -> Int [io]
+    var key = "-newkey ec -pkeyopt ec_paramgen_curve:P-256"
+    if kind == "rsa"
+        key = "-newkey rsa:2048"
+    let cmd = "openssl req -x509 ${key} -nodes -keyout ${dir}/${kind}.key -out ${dir}/${kind}.pem -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1"
+    let (_, code) = process.run(cmd)
+    code
+
+fn cert_der(dir: Str, kind: Str) -> Bytes [io, fs]
+    let pem = fs.read("${dir}/${kind}.pem") ?? ""
+    match tlsconn.certificates_from_pem(pem)
+        Ok(ders) => ders[0]
+        Err(_) => bytes.zeros(0)
+
+// The 32-byte secret scalar of an EC private key.
+fn ec_secret(dir: Str) -> Bytes [io]
+    let hex = str.trim(sh("openssl ec -in ${dir}/ec.key -text -noout 2>/dev/null | awk '/priv:/{f=1;next} /pub:/{f=0} f' | tr -d ' :\\n'"))
+    let tail = str.slice(hex, str.len(hex) - 64, str.len(hex))
+    bytes.from_hex(tail) ?? bytes.zeros(0)
+
+fn base_port() -> Int [io]
+    20000 + (process.pid() % 20000)
+
+// Start `openssl s_server` and wait until it accepts.
+fn start_server(dir: Str, kind: Str, port: Int, extra: Str) -> Int [io, net, time]
+    let cmd = "exec openssl s_server -accept 127.0.0.1:${port} -cert ${dir}/${kind}.pem -key ${dir}/${kind}.key -tls1_3 ${extra} -www >/dev/null 2>&1"
+    let pid = proc.spawn(["sh", "-c", cmd]) ?? -1
+    var tries = 0
+    var up = false
+    while not up and tries < 100
+        tries = tries + 1
+        match TcpStream.connect("127.0.0.1", port)
+            Some(s) =>
+                s.close()
+                up = true
+            None => time.sleep(0.05)
+    pid
+
+fn stop(pid: Int) -> Int [io]
+    let _ = proc.kill(pid, 15)
+    proc.close(pid)
+    0
+
+// Everything the server sends until it says it is done.
+fn read_all(c: TlsConn) -> Str [io, net]
+    var out = ""
+    var go = true
+    var guard = 0
+    while go and guard < 1000
+        guard = guard + 1
+        match tlsconn.recv(c, 4096)
+            Ok(b) => out = out + bytes.to_str(b)
+            Err(_) => go = false
+    out
+
+fn client_cfg(dir: Str, kind: Str, suites: [TlsCipherSuite]) -> TlsClientConfig [io, fs]
+    let cfg = tlshs.client_config("localhost", tlscert.root_store([cert_der(dir, kind)]))
+    tlshs.with_suites(cfg, suites)
+
+// One request over our client; answers the page the server wrote.
+fn fetch(dir: Str, kind: Str, port: Int, suites: [TlsCipherSuite], key_update: Bool) -> Str [io, net, time, rand, fs]
+    match tlsconn.dial("127.0.0.1", port, client_cfg(dir, kind, suites), tlscert.native_checker())
+        Err(e) => "dial: " + e.message()
+        Ok(c) =>
+            var note = ""
+            if key_update
+                match tlsconn.key_update(c, true)
+                    Ok(_) => note = ""
+                    Err(e) => note = "key update: " + e.message()
+            match tlsconn.send(c, bytes.from_str("GET / HTTP/1.0\r\n\r\n"))
+                Err(e) => "send: " + e.message()
+                Ok(_) =>
+                    let page = read_all(c)
+                    let _ = tlsconn.close(c)
+                    note + page
+
+fn check_suite(dir: Str, kind: Str, port: Int, suite: TlsCipherSuite, openssl_args: Str) -> Str [io, net, time, rand, fs]
+    let pid = start_server(dir, kind, port, openssl_args)
+    let page = fetch(dir, kind, port, [suite], false)
+    let _ = stop(pid)
+    page
+
+@test
+fn test_client_against_openssl() [io, net, time, rand, fs]
+    if not have_openssl()
+        println("skipped: openssl is not installed")
+        return
+    let dir = make_dir()
+    test.assert_eq(make_cert(dir, "ec"), 0)
+    test.assert_eq(make_cert(dir, "rsa"), 0)
+    let port = base_port()
+
+    test.case("TLS_AES_128_GCM_SHA256 with an ECDSA P-256 certificate")
+    let p1 = check_suite(dir, "ec", port, TlsAes128GcmSha256, "-ciphersuites TLS_AES_128_GCM_SHA256")
+    test.assert(str.contains(p1, "Cipher is TLS_AES_128_GCM_SHA256"))
+
+    test.case("TLS_AES_256_GCM_SHA384")
+    let p2 = check_suite(dir, "ec", port + 1, TlsAes256GcmSha384, "-ciphersuites TLS_AES_256_GCM_SHA384")
+    test.assert(str.contains(p2, "Cipher is TLS_AES_256_GCM_SHA384"))
+
+    test.case("TLS_CHACHA20_POLY1305_SHA256")
+    let p3 = check_suite(dir, "ec", port + 2, TlsChaCha20Poly1305Sha256, "-ciphersuites TLS_CHACHA20_POLY1305_SHA256")
+    test.assert(str.contains(p3, "Cipher is TLS_CHACHA20_POLY1305_SHA256"))
+
+    test.case("an RSA certificate, signed in the handshake with RSASSA-PSS")
+    let p4 = check_suite(dir, "rsa", port + 3, TlsAes128GcmSha256, "-ciphersuites TLS_AES_128_GCM_SHA256")
+    test.assert(str.contains(p4, "Cipher is TLS_AES_128_GCM_SHA256"))
+
+    test.case("a HelloRetryRequest: the server takes only P-256 and the client's first share is X25519")
+    let p5 = check_suite(dir, "ec", port + 4, TlsAes128GcmSha256, "-groups P-256")
+    test.assert(str.contains(p5, "Cipher is TLS_AES_128_GCM_SHA256"))
+
+    test.case("a KeyUpdate that asks the server to ratchet too")
+    let pid = start_server(dir, "ec", port + 5, "")
+    let p6 = fetch(dir, "ec", port + 5, [TlsAes128GcmSha256], true)
+    let _ = stop(pid)
+    test.assert(str.contains(p6, "Cipher is"))
+
+    test.case("a certificate for another name is refused")
+    let pid2 = start_server(dir, "ec", port + 6, "")
+    let wrong = tlshs.client_config("other.example", tlscert.root_store([cert_der(dir, "ec")]))
+    match tlsconn.dial("127.0.0.1", port + 6, wrong, tlscert.native_checker())
+        Err(e) => test.assert_eq_str(e.message(), "tls certificate: no name in it matches other.example")
+        Ok(_) => test.fail("the certificate is for localhost")
+    let _ = stop(pid2)
+
+    test.case("an untrusted certificate is refused")
+    let pid3 = start_server(dir, "ec", port + 7, "")
+    let none = tlshs.client_config("localhost", tlscert.empty_root_store())
+    match tlsconn.dial("127.0.0.1", port + 7, none, tlscert.native_checker())
+        Err(e) => test.assert_eq_str(e.message(), "tls certificate: the chain does not end at a trusted root")
+        Ok(_) => test.fail("nothing is trusted")
+    let _ = stop(pid3)
+    let _ = sh("rm -rf ${dir}")
+
+// ── Our server against `openssl s_client` ───────────────────────────
+
+fn server_cfg(dir: Str, suites: [TlsCipherSuite], groups: [TlsNamedGroup]) -> TlsServerConfig [io, fs]
+    var cfg = tlshs.server_config([cert_der(dir, "ec")])
+    cfg = tlshs.with_server_suites(cfg, suites)
+    tlshs.with_server_groups(cfg, groups)
+
+// Run `openssl s_client` against our listener, serve one request with
+// the given configuration, and answer what the client printed.
+fn serve_once(dir: Str, port: Int, cfg: TlsServerConfig, client_args: Str, key_update: Bool) -> Str [io, net, time, rand, fs]
+    let listener = TcpListener.listen_on("127.0.0.1", port)
+    match listener
+        None => "listen failed"
+        Some(l) =>
+            let out = "${dir}/client-${port}.txt"
+            let cmd = "(printf 'GET / HTTP/1.0\\r\\n\\r\\n'; sleep 2) | openssl s_client -connect 127.0.0.1:${port} -tls1_3 -servername localhost -CAfile ${dir}/ec.pem -verify_return_error ${client_args} >${out} 2>&1"
+            let pid = proc.spawn(["sh", "-c", cmd]) ?? -1
+            var note = ""
+            match l.accept()
+                None => note = "accept failed"
+                Some((stream, _)) =>
+                    match tlsconn.accept(stream, cfg, tlscert.native_checker(), ec_secret(dir))
+                        Err(e) => note = "handshake: " + e.message()
+                        Ok(c) =>
+                            match tlsconn.recv(c, 4096)
+                                Err(e) => note = "recv: " + e.message()
+                                Ok(req) =>
+                                    if not str.contains(bytes.to_str(req), "GET /")
+                                        note = "unexpected request"
+                                    if key_update
+                                        match tlsconn.key_update(c, true)
+                                            Ok(_) => note = note
+                                            Err(e) => note = "key update: " + e.message()
+                                    match tlsconn.send(c, bytes.from_str("HELLO FROM NOVO\n"))
+                                        Err(e) => note = "send: " + e.message()
+                                        Ok(_) => note = note
+                            let _ = tlsconn.close(c)
+            l.close()
+            let _ = proc.wait(pid)
+            proc.close(pid)
+            note + (fs.read(out) ?? "")
+
+@test
+fn test_server_against_openssl() [io, net, time, rand, fs]
+    if not have_openssl()
+        println("skipped: openssl is not installed")
+        return
+    let dir = make_dir()
+    test.assert_eq(make_cert(dir, "ec"), 0)
+    let port = base_port() + 100
+
+    test.case("TLS_AES_128_GCM_SHA256 with an ECDSA P-256 certificate, verified by s_client")
+    let o1 = serve_once(dir, port, server_cfg(dir, [TlsAes128GcmSha256], [TlsX25519Group, TlsSecp256r1Group]), "-ciphersuites TLS_AES_128_GCM_SHA256", false)
+    test.assert(str.contains(o1, "HELLO FROM NOVO"))
+    test.assert(str.contains(o1, "Cipher is TLS_AES_128_GCM_SHA256"))
+    test.assert(str.contains(o1, "Verification: OK"))
+
+    test.case("TLS_AES_256_GCM_SHA384")
+    let o2 = serve_once(dir, port + 1, server_cfg(dir, [TlsAes256GcmSha384], [TlsX25519Group]), "-ciphersuites TLS_AES_256_GCM_SHA384", false)
+    test.assert(str.contains(o2, "HELLO FROM NOVO"))
+    test.assert(str.contains(o2, "Cipher is TLS_AES_256_GCM_SHA384"))
+
+    test.case("TLS_CHACHA20_POLY1305_SHA256")
+    let o3 = serve_once(dir, port + 2, server_cfg(dir, [TlsChaCha20Poly1305Sha256], [TlsX25519Group]), "-ciphersuites TLS_CHACHA20_POLY1305_SHA256", false)
+    test.assert(str.contains(o3, "HELLO FROM NOVO"))
+    test.assert(str.contains(o3, "Cipher is TLS_CHACHA20_POLY1305_SHA256"))
+
+    test.case("a HelloRetryRequest: the server takes only P-256, the client sends X25519 first")
+    let o4 = serve_once(dir, port + 3, server_cfg(dir, [TlsAes128GcmSha256], [TlsSecp256r1Group]), "-groups X25519:P-256", false)
+    test.assert(str.contains(o4, "HELLO FROM NOVO"))
+    test.assert(str.contains(o4, "Server Temp Key: ECDH, prime256v1"))
+
+    test.case("a KeyUpdate sent by the server, asking the client to ratchet too")
+    let o5 = serve_once(dir, port + 4, server_cfg(dir, [TlsAes128GcmSha256], [TlsX25519Group]), "", true)
+    test.assert(str.contains(o5, "HELLO FROM NOVO"))
+    let _ = sh("rm -rf ${dir}")

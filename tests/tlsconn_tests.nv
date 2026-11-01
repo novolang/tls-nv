@@ -1,0 +1,575 @@
+// tlsconn_tests.nv — the host layer, without a network.
+//
+// A real server session (tlshs) sits behind an in-memory pipe, answering
+// the key exchange and the signature from keys the test holds, so
+// `handshake_over` runs a whole handshake with real cryptography and no
+// socket.  The connection functions (`send`, `recv`, `close`,
+// `key_update`) are driven over a loopback socket the test is both ends
+// of, with the same in-memory server behind it.  The certificates come
+// from the Python program that made tlscert_tests.nv's.
+
+use std.test
+use std.bytes
+use std.list
+use std.str
+use std.panic
+use civil
+use tlsconn
+use tlshs
+use tlscert
+use tlsmsg
+use tlssuite
+use tlsrec
+
+fn hx(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn k_leaf() -> Bytes
+    hx("3082017b30820121a00302010202010c300a06082a8648ce3d040302301c311a301806035504030c115465737420496e7465726d656469617465301e170d3230303130313030303030305a170d3430303130313030303030305a30163114301206035504030c0b7365727665722e746573743059301306072a8648ce3d020106082a8648ce3d0301070342000420240476f46beb9847b27e01c6e4280df6479aa8149dd07646f3e1d83536a225e0a2d720b4c66b8ea8318182be211645151e756903476caa58f3dac993b94100a35a3058300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030230603551d11041c301a820b7365727665722e74657374820b2a2e77696c642e7465737430130603551d25040c300a06082b06010505070301300a06082a8648ce3d040302034800304502207f1aba36fb94e376599e37571ad219c43e8f3683765a22f8705f5d9b11de7f42022100a1369e78cd18b621381ed69a212cabfa2e78ab56f9546faa48bb448139c42672")
+
+fn k_inter() -> Bytes
+    hx("308201443081eba00302010202010b300a06082a8648ce3d04030230143112301006035504030c095465737420526f6f74301e170d3230303130313030303030305a170d3430303130313030303030305a301c311a301806035504030c115465737420496e7465726d6564696174653059301306072a8648ce3d020106082a8648ce3d0301070342000455de1f648e789b85663e7e33bc1529bf353c6180aeefd3f404151528beff3f5ec23249ce6eb439a9a98c5547dc82f6839528eb722c9abbdb2742fffa029afd66a326302430120603551d130101ff040830060101ff020100300e0603551d0f0101ff040403020186300a06082a8648ce3d040302034800304502205644e4b1d4821af28670daf0f8c372e21ae30f6f0ab9735c41d4bda666176b58022100fcd3efe9d5d5d5bbc45356d4fa4e1e6bd5507a3ce0f6699f0aa7101391570130")
+
+fn k_root() -> Bytes
+    hx("308201393081e0a00302010202010a300a06082a8648ce3d04030230143112301006035504030c095465737420526f6f74301e170d3230303130313030303030305a170d3430303130313030303030305a30143112301006035504030c095465737420526f6f743059301306072a8648ce3d020106082a8648ce3d03010703420004056e0a85ae35d5d5228be998627bec926a1c9686ac8c11e9c211b6459db66f106f28d6910c8d0494b1243813609240e31f25eeeb521c9975c35748b0ce0c6314a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020186300a06082a8648ce3d040302034800304502202abf9673e6995e070da0d149feea90d42bc5c686a2d87eee9d709fa8d5b9919c02210090ecea253afdecffa4c41703266ffa20587331c2cc0cc3af3dbc0add19eff764")
+
+fn k_leaf_secret() -> Bytes
+    hx("6040863dece056c1e3116079e6d210ac2ddc657becb2c67cb767c1193fd3637a")
+
+fn k_ec_spki() -> Bytes
+    hx("3059301306072a8648ce3d020106082a8648ce3d0301070342000420240476f46beb9847b27e01c6e4280df6479aa8149dd07646f3e1d83536a225e0a2d720b4c66b8ea8318182be211645151e756903476caa58f3dac993b94100")
+
+fn k_nosan() -> Bytes
+    hx("308201543081fca003020102020117300a06082a8648ce3d040302301c311a301806035504030c115465737420496e7465726d656469617465301e170d3230303130313030303030305a170d3430303130313030303030305a30163114301206035504030c0b7365727665722e746573743059301306072a8648ce3d020106082a8648ce3d0301070342000420240476f46beb9847b27e01c6e4280df6479aa8149dd07646f3e1d83536a225e0a2d720b4c66b8ea8318182be211645151e756903476caa58f3dac993b94100a3353033300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301300a06082a8648ce3d040302034700304402207e3487355bd34149d47a5af0b7e2ce29059204d9bebd953bff7680a2e992614702201f9f68d4628b48fa058047cb80bd83703160d28d50026e6ff3f8a6402c5d32b0")
+
+fn now() -> CivilDateTime
+    tlsconn.civil_of_unix(1793491200)
+
+// ── An in-memory server ─────────────────────────────────────────────
+
+struct Wire
+    var server: TlsSession
+    var keys: TlsKeyHolder
+    var inbox: Bytes
+    var mute: Bool
+    var fail_send: Bool
+    var fail_recv: Bool
+    var zero_send: Bool
+    var chunk: Int
+    var sent_total: Int
+    var closed: Bool
+    var inject: Str
+
+struct ServerPipe
+    wire: Wire
+
+fn serve(w: Wire, data: Bytes) -> Int
+    var wire = w
+    var chunk = bytes.clone(data)
+    var go = true
+    var guard = 0
+    while go and guard < 60
+        guard = guard + 1
+        match tlshs.feed(wire.server, chunk)
+            Err(_) => go = false
+            Ok(st) =>
+                chunk = bytes.zeros(0)
+                match st.action
+                    TlsSendBytes(_) =>
+                        let (_, out) = tlshs.take_outgoing(wire.server)
+                        wire.inbox = wire.inbox + out
+                    TlsPerformKeyExchange(_) =>
+                        let peer = tlshs.pending_key_exchange(wire.server) ?? TlsKeyShareEntry { group: TlsUnknownGroup(0), key_exchange: bytes.zeros(0) }
+                        let shared = tlsconn.shared_secret(wire.keys, peer) ?? bytes.zeros(32)
+                        let _ = tlshs.supply_shared_secret(wire.server, shared)
+                    TlsSignTranscript(_) =>
+                        let input = tlshs.pending_signature_input(wire.server) ?? bytes.zeros(0)
+                        let sig = tlsconn.sign_ecdsa(wire.keys, input) ?? bytes.zeros(0)
+                        let _ = tlshs.supply_signature(wire.server, sig)
+                    TlsHandshakeDone => go = go
+                    _ => go = false
+    0
+
+impl TlsBytePipe[] for ServerPipe
+    fn tls_pipe_send(self, data: Bytes) -> Result<Int, IoError>
+        var w = self.wire
+        if w.fail_send
+            return Err(IoBrokenPipe)
+        if w.zero_send
+            return Ok(0)
+        var n = bytes.len(data)
+        if w.chunk > 0 and n > w.chunk
+            n = w.chunk
+        w.sent_total = w.sent_total + n
+        let _ = serve(w, bytes.slice(data, 0, n))
+        Ok(n)
+
+    fn tls_pipe_recv(self, max: Int) -> Result<Bytes, IoError>
+        var w = self.wire
+        if w.fail_recv
+            return Err(IoBrokenPipe)
+        if w.mute
+            return Ok(bytes.zeros(0))
+        if w.inject != ""
+            // Application data the server sends right behind its flight.
+            let _ = tlshs.emit(var w.server, TlsAppDataContent, bytes.from_str(w.inject))
+            let (_, extra) = tlshs.take_outgoing(w.server)
+            w.inbox = w.inbox + extra
+            w.inject = ""
+        let out = w.inbox
+        w.inbox = bytes.zeros(0)
+        Ok(out)
+
+    fn tls_pipe_close(self) -> ?IoError
+        var w = self.wire
+        w.closed = true
+        None
+
+fn new_wire(chain: [Bytes]) -> Wire
+    let keys = tlsconn.fresh_keys(k_leaf_secret())
+    var cfg = tlshs.server_config(chain)
+    cfg = tlshs.with_server_alpn(cfg, ["h2"])
+    let server = tlshs.server(cfg, hx("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"), tlsconn.holder_shares(keys))
+    let _ = tlshs.begin(server)
+    Wire { server: server, keys: keys, inbox: bytes.zeros(0), mute: false, fail_send: false,
+           fail_recv: false, zero_send: false, chunk: 0, sent_total: 0, closed: false, inject: "" }
+
+fn good_wire() -> Wire
+    new_wire([k_leaf(), k_inter()])
+
+fn client_session(host: Str, roots: [Bytes], keys: TlsKeyHolder) -> TlsSession
+    var cfg = tlshs.client_config(host, tlscert.root_store(roots))
+    cfg = tlshs.with_alpn(cfg, ["h2", "http/1.1"])
+    tlshs.client(cfg, hx("2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"), tlsconn.holder_shares(keys))
+
+// Run the client side of a handshake over the wire; "" or the words.
+fn run(w: Wire, host: Str, roots: [Bytes]) -> Str
+    let keys = tlsconn.fresh_keys(bytes.zeros(0))
+    let session = client_session(host, roots, keys)
+    match tlsconn.handshake_over(ServerPipe { wire: w }, session, now(), tlscert.native_checker(), keys)
+        Ok(done) => "ok " + tlssuite.suite_name(tlshs.suite_of(done) ?? TlsUnknownSuite(0)) + " " + (tlshs.alpn_of(done) ?? "none")
+        Err(e) => e.message()
+
+@test
+fn test_handshake_over_an_in_memory_server() [io, rand]
+    test.case("a whole handshake, with a chain verified against the root")
+    test.assert_eq_str(run(good_wire(), "server.test", [k_root()]), "ok TLS_AES_128_GCM_SHA256 h2")
+
+    test.case("the client's bytes arriving in small pieces")
+    var slow = good_wire()
+    slow.chunk = 7
+    test.assert_eq_str(run(slow, "server.test", [k_root()]), "ok TLS_AES_128_GCM_SHA256 h2")
+    test.assert(slow.sent_total > 100)
+
+    test.case("a certificate for another name is refused, and the server sees a fatal alert")
+    let wrong = good_wire()
+    test.assert_eq_str(run(wrong, "other.test", [k_root()]), "tls certificate: no name in it matches other.test")
+    test.assert(tlshs.state_of(wrong.server) == TlsFailedState)
+
+    test.case("an untrusted chain is refused")
+    test.assert_eq_str(run(good_wire(), "server.test", []), "tls certificate: the chain does not end at a trusted root")
+
+    test.case("a server that sends a signature that is not one")
+    var forged = good_wire()
+    forged.keys = TlsKeyHolder { x25519_secret: forged.keys.x25519_secret, p256_secret: forged.keys.p256_secret,
+                                 signing_secret: hx("0000000000000000000000000000000000000000000000000000000000000001") }
+    test.assert_eq_str(run(forged, "server.test", [k_root()]), "tls certificate: the signature of certificate 0 does not verify")
+
+    test.case("a server that never answers")
+    var mute = good_wire()
+    mute.mute = true
+    test.assert_eq_str(run(mute, "server.test", [k_root()]), "tls connection: the peer closed during the handshake, in state wait-server-hello")
+
+    test.case("a pipe that fails")
+    var nosend = good_wire()
+    nosend.fail_send = true
+    test.assert_eq_str(run(nosend, "server.test", [k_root()]), "tls connection: send failed")
+    var norecv = good_wire()
+    norecv.fail_recv = true
+    test.assert_eq_str(run(norecv, "server.test", [k_root()]), "tls connection: receive failed")
+    var zero = good_wire()
+    zero.zero_send = true
+    test.assert_eq_str(run(zero, "server.test", [k_root()]), "tls connection: send made no progress")
+
+    test.case("a host that holds no key for the group the server chose")
+    let w = good_wire()
+    let held = tlsconn.fresh_keys(bytes.zeros(0))
+    let session = client_session("server.test", [k_root()], held)
+    let without = TlsKeyHolder { x25519_secret: bytes.zeros(0), p256_secret: held.p256_secret, signing_secret: bytes.zeros(0) }
+    match tlsconn.handshake_over(ServerPipe { wire: w }, session, now(), tlscert.native_checker(), without)
+        Err(e) => test.assert_eq_str(e.message(), "tls handshake: the peer chose a key exchange this host can complete, which was not offered")
+        Ok(_) => test.fail("no key")
+
+    test.case("a server that sends garbage")
+    var junk = good_wire()
+    junk.inbox = hx("1703030005aabbccddee")
+    junk.mute = true
+    let s2 = client_session("server.test", [k_root()], held)
+    let _ = tlshs.begin(s2)
+    junk.mute = false
+    match tlsconn.handshake_over(ServerPipe { wire: junk }, s2, now(), tlscert.native_checker(), held)
+        Err(e) => test.assert(str.starts_with(e.message(), "tls"))
+        Ok(_) => test.fail("garbage")
+
+// ── A connection over a loopback socket ─────────────────────────────
+
+fn socket_pair(port: Int) -> (TcpStream, TcpStream) [io, net]
+    let l = match TcpListener.listen_on("127.0.0.1", port)
+        Some(x) => x
+        None => panic.panic("the loopback listener could not be opened")
+    let c = match TcpStream.connect("127.0.0.1", port)
+        Some(x) => x
+        None => panic.panic("the loopback connection could not be made")
+    let s = match l.accept()
+        Some((x, _)) => x
+        None => panic.panic("the loopback accept failed")
+    l.close()
+    (c, s)
+
+// A client connection whose bytes travel over a socket, and the other
+// end of that socket; the server behind it is in memory.
+fn connected(port: Int) -> (TlsConn, TcpStream, Wire) [io, net, rand]
+    let w = good_wire()
+    let keys = tlsconn.fresh_keys(bytes.zeros(0))
+    let session = client_session("server.test", [k_root()], keys)
+    let (cs, peer) = socket_pair(port)
+    match tlsconn.handshake_over(ServerPipe { wire: w }, session, now(), tlscert.native_checker(), keys)
+        Ok(done) => (TlsConn { session: done, pipe: tlsconn.pipe_of(cs) }, peer, w)
+        Err(e) =>
+            test.fail(e.message())
+            (TlsConn { session: session, pipe: tlsconn.pipe_of(cs) }, peer, w)
+
+// What the server has queued, written to the peer end of the socket.
+fn deliver(w: Wire, peer: TcpStream) -> Int [io, net]
+    let (_, out) = tlshs.take_outgoing(w.server)
+    let all = w.inbox + out
+    var wire = w
+    wire.inbox = bytes.zeros(0)
+    let _ = peer.write(all)
+    bytes.len(all)
+
+// What the client wrote to the socket, fed to the in-memory server.
+fn collect(w: Wire, peer: TcpStream) -> Str [io, net]
+    match peer.read(65536)
+        Ok(b) =>
+            let _ = serve(w, b)
+            let (_, got) = tlshs.take_plaintext(w.server)
+            bytes.to_str(got)
+        Err(_) => "read failed"
+
+fn unwrap_read(r: Result<Bytes, TlsConnFault>) -> Str
+    match r
+        Ok(b) => bytes.to_str(b)
+        Err(e) => e.message()
+
+@test
+fn test_connection_over_a_socket() [io, net, rand]
+    let base = 21000 + (tlsconn.civil_of_unix(0).date.year % 7)
+    test.case("data both ways, a partial read, and the accessors")
+    let (c, peer, w) = connected(base)
+    test.assert_eq_str(tlsconn.alpn_of(c) ?? "none", "h2")
+    test.assert_eq_str(tlssuite.suite_name(tlsconn.suite_of(c) ?? TlsUnknownSuite(0)), "TLS_AES_128_GCM_SHA256")
+    test.assert_eq(list.len(tlsconn.peer_chain_of(c)), 2)
+    test.assert(tlshs.is_handshake_done(tlsconn.session_of(c)))
+    match tlsconn.send(c, bytes.from_str("ping"))
+        Ok(n) => test.assert_eq(n, 4)
+        Err(e) => test.fail(e.message())
+    test.assert_eq_str(collect(w, peer), "ping")
+    let _ = tlshs.send_application_data(w.server, bytes.from_str("hello, client"))
+    let _ = deliver(w, peer)
+    test.assert_eq_str(unwrap_read(tlsconn.recv(c, 5)), "hello")
+    test.assert_eq_str(unwrap_read(tlsconn.recv(c, 100)), ", client")
+
+    test.case("a KeyUpdate from the server is answered, and data still flows")
+    let _ = tlshs.request_key_update(w.server, true)
+    let _ = tlshs.send_application_data(w.server, bytes.from_str("after"))
+    let _ = deliver(w, peer)
+    test.assert_eq_str(unwrap_read(tlsconn.recv(c, 100)), "after")
+    test.assert_eq_str(collect(w, peer), "")
+    match tlsconn.send(c, bytes.from_str("pong"))
+        Ok(_) => test.assert(true)
+        Err(e) => test.fail(e.message())
+    test.assert_eq_str(collect(w, peer), "pong")
+
+    test.case("a KeyUpdate from the client")
+    match tlsconn.key_update(c, true)
+        Ok(_) => test.assert(true)
+        Err(e) => test.fail(e.message())
+    test.assert_eq_str(collect(w, peer), "")
+    let _ = deliver(w, peer)
+    let _ = tlshs.send_application_data(w.server, bytes.from_str("again"))
+    let _ = deliver(w, peer)
+    test.assert_eq_str(unwrap_read(tlsconn.recv(c, 100)), "again")
+
+    test.case("close sends close_notify, and a second close is refused")
+    test.assert(tlsconn.close(c) == None)
+    test.assert_eq_str(collect(w, peer), "")
+    test.assert(tlshs.state_of(w.server) == TlsConnected)
+    match tlsconn.send(c, bytes.from_str("late"))
+        Err(e) => test.assert_eq_str(e.message(), "tls handshake: nothing is pending, this needs a connected session that has not closed")
+        Ok(_) => test.fail("send after close")
+    match tlsconn.key_update(c, true)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("key update after close")
+    match tlsconn.close(c)
+        Some(f) => test.assert_eq_str(f.message(), "tls handshake: nothing is pending, this needs a session that has not closed")
+        None => test.fail("a second close")
+    peer.close()
+
+@test
+fn test_connection_endings() [io, net, rand]
+    let base = 21010 + (tlsconn.civil_of_unix(0).date.year % 7)
+    test.case("close_notify from the peer is a clean end, and stays one")
+    let (c, peer, w) = connected(base)
+    let _ = tlshs.close(w.server)
+    let _ = deliver(w, peer)
+    match tlsconn.recv(c, 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the peer closed the connection with close_notify")
+        Ok(_) => test.fail("close_notify")
+    match tlsconn.recv(c, 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the peer closed the connection with close_notify")
+        Ok(_) => test.fail("still closed")
+    peer.close()
+    let _ = tlsconn.close(c)
+
+    test.case("the socket ending without close_notify is a truncation")
+    let (c2, peer2, _) = connected(base + 1)
+    peer2.close()
+    match tlsconn.recv(c2, 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the connection ended without close_notify")
+        Ok(_) => test.fail("truncated")
+    let _ = tlsconn.close(c2)
+
+    test.case("garbage on an established connection is refused, with an alert")
+    let (c3, peer3, w3) = connected(base + 2)
+    let _ = peer3.write(hx("1703030020") + bytes.zeros(32))
+    match tlsconn.recv(c3, 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls aead: the tag does not match")
+        Ok(_) => test.fail("garbage")
+    test.assert_eq_str(collect(w3, peer3), "")
+    test.assert(tlshs.state_of(w3.server) == TlsFailedState)
+    peer3.close()
+    let _ = tlsconn.close(c3)
+
+    test.case("a socket that is gone")
+    let (c4, peer4, _) = connected(base + 3)
+    peer4.close()
+    tlsconn.stream_of(c4).close()
+    match tlsconn.recv(c4, 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the connection ended without close_notify")
+        Ok(_) => test.fail("closed socket")
+    match tlsconn.send(c4, bytes.from_str("x"))
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: send failed")
+        Ok(_) => test.fail("closed socket")
+    match tlsconn.close(c4)
+        Some(f) => test.assert_eq_str(f.message(), "tls connection: send failed")
+        None => test.fail("close on a closed socket")
+
+    test.case("dialing nothing")
+    let cfg = tlshs.client_config("server.test", tlscert.root_store([k_root()]))
+    match tlsconn.dial("127.0.0.1", 1, cfg, tlscert.native_checker())
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: could not connect to 127.0.0.1:1")
+        Ok(_) => test.fail("nothing listens on port 1")
+
+    test.case("a client that hangs up during the handshake")
+    let listener = TcpListener.listen_on("127.0.0.1", base + 4)
+    match listener
+        None => test.fail("listen")
+        Some(l) =>
+            let hangup = TcpStream.connect("127.0.0.1", base + 4)
+            match l.accept()
+                None => test.fail("accept")
+                Some((s, _)) =>
+                    match hangup
+                        Some(h) => h.close()
+                        None => test.fail("connect")
+                    match tlsconn.accept(s, tlshs.server_config([k_leaf()]), tlscert.native_checker(), k_leaf_secret())
+                        Err(e) => test.assert_eq_str(e.message(), "tls connection: the peer closed during the handshake, in state wait-client-hello")
+                        Ok(_) => test.fail("the client hung up")
+            l.close()
+
+// ── Keys, PEM, the clock ────────────────────────────────────────────
+
+@test
+fn test_keys_and_signing() [io, rand]
+    test.case("fresh keys hold two secrets and publish two shares")
+    let a = tlsconn.fresh_keys(k_leaf_secret())
+    let b = tlsconn.fresh_keys(bytes.zeros(0))
+    test.assert_eq(bytes.len(a.x25519_secret), 32)
+    test.assert_eq(bytes.len(a.p256_secret), 32)
+    test.assert_eq_str(bytes.to_hex(a.signing_secret), bytes.to_hex(k_leaf_secret()))
+    test.assert_eq(bytes.len(b.signing_secret), 0)
+    test.assert(bytes.to_hex(a.x25519_secret) != bytes.to_hex(b.x25519_secret))
+    let shares = tlsconn.holder_shares(a)
+    test.assert_eq(list.len(shares), 2)
+    test.assert_eq(tlsmsg.group_code(shares[0].group), 29)
+    test.assert_eq(bytes.len(shares[0].key_exchange), 32)
+    test.assert_eq(tlsmsg.group_code(shares[1].group), 23)
+    test.assert_eq(bytes.len(shares[1].key_exchange), 65)
+    test.assert_eq(bytes.byte_at(shares[1].key_exchange, 0) ?? 0, 4)
+
+    test.case("a holder that holds nothing, or a scalar that is no key, publishes nothing")
+    let none = TlsKeyHolder { x25519_secret: bytes.zeros(0), p256_secret: bytes.zeros(0), signing_secret: bytes.zeros(0) }
+    test.assert_eq(list.len(tlsconn.holder_shares(none)), 0)
+    let zeros = TlsKeyHolder { x25519_secret: bytes.zeros(32), p256_secret: bytes.zeros(32), signing_secret: bytes.zeros(32) }
+    test.assert_eq(list.len(tlsconn.holder_shares(zeros)), 1)
+
+    test.case("both sides of each Diffie-Hellman agree")
+    let x_a = tlsconn.shared_secret(a, tlsconn.holder_shares(b)[0])
+    let x_b = tlsconn.shared_secret(b, tlsconn.holder_shares(a)[0])
+    test.assert(x_a != None)
+    test.assert_eq_str(bytes.to_hex(x_a ?? bytes.zeros(1)), bytes.to_hex(x_b ?? bytes.zeros(2)))
+    let p_a = tlsconn.shared_secret(a, tlsconn.holder_shares(b)[1])
+    let p_b = tlsconn.shared_secret(b, tlsconn.holder_shares(a)[1])
+    test.assert(p_a != None)
+    test.assert_eq_str(bytes.to_hex(p_a ?? bytes.zeros(1)), bytes.to_hex(p_b ?? bytes.zeros(2)))
+
+    test.case("shares that cannot be completed")
+    test.assert(tlsconn.shared_secret(none, tlsconn.holder_shares(b)[0]) == None)
+    test.assert(tlsconn.shared_secret(none, tlsconn.holder_shares(b)[1]) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsSecp384r1Group, key_exchange: bytes.zeros(97) }) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsX25519Group, key_exchange: bytes.zeros(32) }) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsX25519Group, key_exchange: bytes.zeros(5) }) == None)
+    test.assert(tlsconn.shared_secret(zeros, tlsconn.holder_shares(b)[1]) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsSecp256r1Group, key_exchange: bytes.zeros(65) }) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsSecp256r1Group, key_exchange: bytes.u8(4) + bytes.zeros(64) }) == None)
+    test.assert(tlsconn.shared_secret(a, TlsKeyShareEntry { group: TlsSecp256r1Group, key_exchange: bytes.zeros(5) }) == None)
+
+    test.case("a signature the certificate's key verifies, and the cases where there is none")
+    let message = bytes.from_str("to be signed")
+    let sig = tlsconn.sign_ecdsa(a, message)
+    test.assert(sig != None)
+    test.assert(tlscert.native_checker().tls_check(TlsEcdsaP256Sha256, k_ec_spki(), message, sig ?? bytes.zeros(0)))
+    test.assert(tlsconn.sign_ecdsa(b, message) == None)
+    test.assert(tlsconn.sign_ecdsa(zeros, message) == None)
+
+@test
+fn test_pem_and_clock() [io, time, fs]
+    test.case("PEM round trip, 64-column lines, several certificates")
+    let pem = tlsconn.certificates_to_pem([k_root(), k_leaf()])
+    test.assert(str.starts_with(pem, "-----BEGIN CERTIFICATE-----\n"))
+    match tlsconn.certificates_from_pem(pem)
+        Ok(ders) =>
+            test.assert_eq(list.len(ders), 2)
+            test.assert_eq_str(bytes.to_hex(ders[0]), bytes.to_hex(k_root()))
+            test.assert_eq_str(bytes.to_hex(ders[1]), bytes.to_hex(k_leaf()))
+        Err(e) => test.fail(e.message())
+    for line in str.split(pem, "\n")
+        test.assert(str.len(line) <= 64 or str.starts_with(line, "-----"))
+    match tlsconn.certificates_from_pem("text before\n" + pem + "text after\n")
+        Ok(ders) => test.assert_eq(list.len(ders), 2)
+        Err(e) => test.fail(e.message())
+    match tlsconn.roots_from_pem(pem)
+        Ok(store) => test.assert_eq(tlscert.root_count(store), 2)
+        Err(e) => test.fail(e.message())
+    match tlsconn.certificates_from_pem("")
+        Ok(ders) => test.assert_eq(list.len(ders), 0)
+        Err(e) => test.fail(e.message())
+
+    test.case("a PEM that is not one")
+    match tlsconn.certificates_from_pem("-----END CERTIFICATE-----\n")
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the PEM is malformed at line 1")
+        Ok(_) => test.fail("END without BEGIN")
+    match tlsconn.certificates_from_pem("-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n")
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the PEM is malformed at line 3")
+        Ok(_) => test.fail("not base64")
+    match tlsconn.certificates_from_pem("-----BEGIN CERTIFICATE-----\nAAAA\n")
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: the PEM is malformed at line 3")
+        Ok(_) => test.fail("no END")
+    match tlsconn.roots_from_pem("-----BEGIN CERTIFICATE-----\n")
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("no END")
+
+    test.case("the platform's bundle")
+    test.assert_eq(list.len(tlsconn.system_root_paths()), 3)
+    match tlsconn.system_roots()
+        Ok(store) => test.assert(tlscert.root_count(store) > 10)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: no certificate bundle found, tried /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/cert.pem")
+
+    test.case("Unix time as a civil date, either side of the epoch")
+    test.assert_eq_str(tlsconn.civil_of_unix(0).debug(), tlsconn.civil_of_unix(0).debug())
+    let d = tlsconn.civil_of_unix(1700000000)
+    test.assert_eq(d.date.year, 2023)
+    test.assert_eq(d.date.month, 11)
+    test.assert_eq(d.date.day, 14)
+    test.assert_eq(d.time.hour, 22)
+    test.assert_eq(d.time.minute, 13)
+    test.assert_eq(d.time.second, 20)
+    let before = tlsconn.civil_of_unix(-1)
+    test.assert_eq(before.date.year, 1969)
+    test.assert_eq(before.date.day, 31)
+    test.assert_eq(before.time.second, 59)
+    test.assert(tlsconn.now_civil().date.year >= 2026)
+
+@test
+fn test_connection_words() [io]
+    test.assert_eq_str(TlsConnDialFailed("h", 1).message(), "tls connection: could not connect to h:1")
+    test.assert_eq_str(TlsConnNoSigChecker(TlsEd25519Sig).message(), "tls connection: no key to sign with for scheme 2055")
+    test.assert_eq_str(TlsConnCertificateFault(TlsCertNoTrustAnchor).message(), "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(TlsConnHandshakeFault(TlsHsFinishedMismatch).message(), "tls handshake: the peer's Finished does not match")
+
+fn rec_ch() -> Bytes
+    hx("16030100c4010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001")
+
+// A pipe that hands over one recorded ClientHello and swallows the rest.
+struct Script
+    var first: Bytes
+
+struct ScriptPipe
+    script: Script
+
+impl TlsBytePipe[] for ScriptPipe
+    fn tls_pipe_send(self, data: Bytes) -> Result<Int, IoError>
+        Ok(bytes.len(data))
+
+    fn tls_pipe_recv(self, max: Int) -> Result<Bytes, IoError>
+        var sc = self.script
+        let out = sc.first
+        sc.first = bytes.zeros(0)
+        Ok(out)
+
+    fn tls_pipe_close(self) -> ?IoError
+        None
+
+@test
+fn test_more_paths_through_the_pump() [io, rand, fs, net]
+    test.case("application data arriving right behind the server's flight is held for the reader")
+    var w = good_wire()
+    w.inject = "early bytes"
+    test.assert_eq_str(run(w, "server.test", [k_root()]), "ok TLS_AES_128_GCM_SHA256 h2")
+
+    test.case("a server host that holds no signing key says which scheme it could not sign")
+    let keys = tlsconn.fresh_keys(bytes.zeros(0))
+    var cfg = tlshs.server_config([k_leaf()])
+    cfg = tlshs.with_server_suites(cfg, [TlsAes128GcmSha256])
+    let server = tlshs.server(cfg, hx("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"), tlsconn.holder_shares(keys))
+    match tlsconn.handshake_over(ScriptPipe { script: Script { first: rec_ch() } }, server, now(), tlscert.native_checker(), keys)
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: no key to sign with for scheme 1027")
+        Ok(_) => test.fail("no signing key")
+
+    test.case("a P-256 share whose coordinates are not field elements")
+    let held = tlsconn.fresh_keys(bytes.zeros(0))
+    test.assert(tlsconn.shared_secret(held, TlsKeyShareEntry { group: TlsSecp256r1Group, key_exchange: bytes.u8(4) + bytes.from_str(str_of_ff(64)) }) == None)
+
+    test.case("trust stores from files")
+    match tlsconn.roots_from_files(["/nonexistent/one.pem", "/nonexistent/two.pem"])
+        Err(e) => test.assert_eq_str(e.message(), "tls connection: no certificate bundle found, tried /nonexistent/one.pem, /nonexistent/two.pem")
+        Ok(_) => test.fail("no such files")
+
+fn str_of_ff(n: Int) -> Str
+    var out = ""
+    for i in 0..n
+        out = out + "ÿ"
+    out
+
+@test
+fn test_a_reset_connection() [io, net, rand]
+    test.case("a socket the peer resets is a failed receive")
+    let (c, peer, _) = connected(21050 + (tlsconn.civil_of_unix(0).date.year % 7))
+    match tlsconn.send(c, bytes.from_str("never read by the peer"))
+        Ok(_) => test.assert(true)
+        Err(e) => test.fail(e.message())
+    peer.close()
+    match tlsconn.recv(c, 10)
+        Err(e) => test.assert(str.starts_with(e.message(), "tls connection:"))
+        Ok(_) => test.fail("reset")
