@@ -70,7 +70,7 @@ fn test_configuration() [io]
     test.assert(not tlshs.is_handshake_done(sess))
     match tlshs.begin(sess)
         Err(e) => test.assert_eq_str(e.message(), "tls handshake: the peer chose a key share, which was not offered")
-        Ok(_) => test.fail("a client with no key share cannot begin")
+        Ok(_)  => test.fail("a client with no key share cannot begin")
 
 @test
 fn test_alerts() [io]
@@ -115,12 +115,15 @@ fn test_words() [io]
     test.assert_eq_str(TlsHsMsgFault(TlsMsgTruncated(3)).message(), "tls message: ends early, at offset 3")
     test.assert_eq_str(TlsHsKeyFault(TlsKeyNoTranscriptToReplace).message(), TlsKeyNoTranscriptToReplace.message())
     test.assert_eq_str(TlsHsAeadFault(TlsAeadTagMismatch).message(), "tls aead: the tag does not match")
-    test.assert_eq_str(TlsHsCertFault(TlsCertNoTrustAnchor).message(), "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(TlsHsCertFault(TlsCertNoTrustAnchor).message(),
+        "tls certificate: the chain does not end at a trusted root")
     test.assert_eq_str(TlsHsPeerAlert(TlsBadCertificate).message(), "tls handshake: the peer sent alert 42")
-    test.assert_eq_str(TlsHsNotOffered("a suite").message(), "tls handshake: the peer chose a suite, which was not offered")
+    test.assert_eq_str(TlsHsNotOffered("a suite").message(),
+        "tls handshake: the peer chose a suite, which was not offered")
     test.assert_eq_str(TlsHsFinishedMismatch.message(), "tls handshake: the peer's Finished does not match")
     test.assert_eq_str(TlsHsNothingPending("x").message(), "tls handshake: nothing is pending, this needs x")
-    test.assert_eq_str(TlsHsChangeCipherSpecTooLate.message(), "tls handshake: a ChangeCipherSpec record after the handshake completed")
+    test.assert_eq_str(TlsHsChangeCipherSpecTooLate.message(),
+        "tls handshake: a ChangeCipherSpec record after the handshake completed")
 
     test.case("the name of every state")
     let states = [TlsStart, TlsWaitServerHello, TlsWaitSecondServerHello, TlsWaitClientHello, TlsWaitSecondClientHello,
@@ -129,4 +132,5 @@ fn test_words() [io]
     var names = ""
     for st in states
         names = names + tlshs.state_name(st) + ","
-    test.assert_eq_str(names, "start,wait-server-hello,wait-second-server-hello,wait-client-hello,wait-second-client-hello,wait-encrypted-extensions,wait-certificate,wait-certificate-verify,wait-finished,wait-client-finished,connected,closed,failed,")
+    test.assert_eq_str(names,
+        "start,wait-server-hello,wait-second-server-hello,wait-client-hello,wait-second-client-hello,wait-encrypted-extensions,wait-certificate,wait-certificate-verify,wait-finished,wait-client-finished,connected,closed,failed,")

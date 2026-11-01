@@ -92,11 +92,11 @@ pub enum TlsAeadFault
 // ```
 pub fn suite_code(s: TlsCipherSuite) -> Int []
     match s
-        TlsAes128GcmSha256 => 0x1301
-        TlsAes256GcmSha384 => 0x1302
+        TlsAes128GcmSha256        => 0x1301
+        TlsAes256GcmSha384        => 0x1302
         TlsChaCha20Poly1305Sha256 => 0x1303
-        TlsAes128CcmSha256 => 0x1304
-        TlsUnknownSuite(code) => code
+        TlsAes128CcmSha256        => 0x1304
+        TlsUnknownSuite(code)     => code
 
 // The suite a code point names, or `TlsUnknownSuite` carrying the
 // number.
@@ -106,16 +106,16 @@ pub fn suite_of_code(code: Int) -> TlsCipherSuite []
         0x1302 => TlsAes256GcmSha384
         0x1303 => TlsChaCha20Poly1305Sha256
         0x1304 => TlsAes128CcmSha256
-        _ => TlsUnknownSuite(code)
+        _      => TlsUnknownSuite(code)
 
 // The suite's short name, as RFC 8446 spells it — `TLS_AES_128_GCM_SHA256`.
 pub fn suite_name(s: TlsCipherSuite) -> Str []
     match s
-        TlsAes128GcmSha256 => "TLS_AES_128_GCM_SHA256"
-        TlsAes256GcmSha384 => "TLS_AES_256_GCM_SHA384"
+        TlsAes128GcmSha256        => "TLS_AES_128_GCM_SHA256"
+        TlsAes256GcmSha384        => "TLS_AES_256_GCM_SHA384"
         TlsChaCha20Poly1305Sha256 => "TLS_CHACHA20_POLY1305_SHA256"
-        TlsAes128CcmSha256 => "TLS_AES_128_CCM_SHA256"
-        TlsUnknownSuite(code) => "TLS_UNKNOWN_${code}"
+        TlsAes128CcmSha256        => "TLS_AES_128_CCM_SHA256"
+        TlsUnknownSuite(code)     => "TLS_UNKNOWN_${code}"
 
 // The hash the suite's key schedule and transcript run on.
 //
@@ -126,33 +126,33 @@ pub fn suite_name(s: TlsCipherSuite) -> Str []
 // `None` for a suite code this package does not know.
 pub fn suite_hash(s: TlsCipherSuite) -> ?HkdfHash []
     match s
-        TlsAes128GcmSha256 => Some(HkdfSha256)
-        TlsAes256GcmSha384 => Some(HkdfSha384)
+        TlsAes128GcmSha256        => Some(HkdfSha256)
+        TlsAes256GcmSha384        => Some(HkdfSha384)
         TlsChaCha20Poly1305Sha256 => Some(HkdfSha256)
-        TlsAes128CcmSha256 => Some(HkdfSha256)
-        TlsUnknownSuite(_) => None
+        TlsAes128CcmSha256        => Some(HkdfSha256)
+        TlsUnknownSuite(_)        => None
 
 // The AEAD key length in bytes.
 pub fn suite_key_bytes(s: TlsCipherSuite) -> Int []
     match s
-        TlsAes128GcmSha256 => 16
-        TlsAes256GcmSha384 => 32
+        TlsAes128GcmSha256        => 16
+        TlsAes256GcmSha384        => 32
         TlsChaCha20Poly1305Sha256 => 32
-        TlsAes128CcmSha256 => 16
-        TlsUnknownSuite(_) => 0
+        TlsAes128CcmSha256        => 16
+        TlsUnknownSuite(_)        => 0
 
 // The static IV length in bytes — 12 for every suite here, and the
 // width `record_nonce` XORs the sequence number into.
 pub fn suite_iv_bytes(s: TlsCipherSuite) -> Int []
     match s
         TlsUnknownSuite(_) => 0
-        _ => 12
+        _                  => 12
 
 // The AEAD tag length in bytes.
 pub fn suite_tag_bytes(s: TlsCipherSuite) -> Int []
     match s
         TlsUnknownSuite(_) => 0
-        _ => 16
+        _                  => 16
 
 // Whether this package can actually seal and open with the suite.
 //
@@ -163,11 +163,11 @@ pub fn suite_tag_bytes(s: TlsCipherSuite) -> Int []
 // handshake after the server committed.
 pub fn suite_is_available(s: TlsCipherSuite) -> Bool []
     match s
-        TlsAes128GcmSha256 => true
-        TlsAes256GcmSha384 => true
+        TlsAes128GcmSha256        => true
+        TlsAes256GcmSha384        => true
         TlsChaCha20Poly1305Sha256 => true
-        TlsAes128CcmSha256 => false
-        TlsUnknownSuite(_) => false
+        TlsAes128CcmSha256        => false
+        TlsUnknownSuite(_)        => false
 
 // The suites a ClientHello offers when the caller says nothing:
 // everything `suite_is_available` answers true for, in preference
@@ -231,14 +231,14 @@ pub fn seal_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: B
         match s
             TlsChaCha20Poly1305Sha256 =>
                 match cc20aead.seal(key, nonce, aad, plaintext, var dst)
-                    Ok(n) => Ok(n)
+                    Ok(n)  => Ok(n)
                     Err(_) => Err(TlsAeadSuiteUnavailable(s))
-            _ =>
+            _                         =>
                 match aes.expand_key(key)
-                    None => Err(TlsAeadSuiteUnavailable(s))
+                    None    => Err(TlsAeadSuiteUnavailable(s))
                     Some(k) =>
                         match gcm.seal(k, nonce, aad, plaintext)
-                            None => Err(TlsAeadSuiteUnavailable(s))
+                            None         => Err(TlsAeadSuiteUnavailable(s))
                             Some(sealed) =>
                                 dst.put_bytes(sealed)
                                 Ok(need)
@@ -267,14 +267,14 @@ pub fn open_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: B
         match s
             TlsChaCha20Poly1305Sha256 =>
                 match cc20aead.open(key, nonce, aad, ciphertext, var dst)
-                    Ok(n) => Ok(n)
+                    Ok(n)  => Ok(n)
                     Err(_) => Err(TlsAeadTagMismatch)
-            _ =>
+            _                         =>
                 match aes.expand_key(key)
-                    None => Err(TlsAeadSuiteUnavailable(s))
+                    None    => Err(TlsAeadSuiteUnavailable(s))
                     Some(k) =>
                         match gcm.open(k, nonce, aad, ciphertext)
-                            None => Err(TlsAeadTagMismatch)
+                            None        => Err(TlsAeadTagMismatch)
                             Some(plain) =>
                                 dst.put_bytes(plain)
                                 Ok(need)
@@ -290,10 +290,10 @@ pub fn open_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: B
 pub fn sequence_limit(s: TlsCipherSuite) -> Int []
     match s
         TlsChaCha20Poly1305Sha256 => 4611686018427387904
-        TlsUnknownSuite(_) => 0
+        TlsUnknownSuite(_)        => 0
         // RFC 8446 section 5.5: AES-GCM confidentiality is bounded at
         // about 2^24.5 records under one key; 2^24 stays inside it.
-        _ => 16777216
+        _                         => 16777216
 
 // What went wrong with an AEAD operation, in one line.
 //
@@ -310,12 +310,12 @@ pub fn sequence_limit(s: TlsCipherSuite) -> Int []
 impl Error for TlsAeadFault
     fn message(self) -> Str
         match self
-            TlsAeadTagMismatch => "tls aead: the tag does not match"
-            TlsAeadShortBuffer(need, have) =>
+            TlsAeadTagMismatch                => "tls aead: the tag does not match"
+            TlsAeadShortBuffer(need, have)    =>
                 "tls aead: ${need} bytes needed, the buffer has ${have}"
-            TlsAeadSequenceExhausted(limit) =>
+            TlsAeadSequenceExhausted(limit)   =>
                 "tls aead: the sequence number reached ${limit}, the key must be updated"
-            TlsAeadSuiteUnavailable(suite) =>
+            TlsAeadSuiteUnavailable(suite)    =>
                 "tls aead: ${suite_name(suite)} cannot be performed"
             TlsAeadTruncated(length, tag_len) =>
                 "tls aead: ${length} bytes is shorter than the ${tag_len}-byte tag"

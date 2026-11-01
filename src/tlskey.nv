@@ -177,7 +177,7 @@ fn hash_of(h: HkdfHash, data: Bytes) -> Bytes
         HkdfSha256 => hashing.sha256(data)
         HkdfSha384 => hashing.sha384(data)
         HkdfSha512 => hashing.sha512(data)
-        HkdfSha1 => hashing.sha1(data)
+        HkdfSha1   => hashing.sha1(data)
 
 // HMAC under `h`, as a new buffer.
 fn hmac_of(h: HkdfHash, key: Bytes, msg: Bytes) -> Bytes
@@ -186,7 +186,7 @@ fn hmac_of(h: HkdfHash, key: Bytes, msg: Bytes) -> Bytes
         HkdfSha256 => hashing.hmac_sha256(key, msg, bytes.zeros(n))
         HkdfSha384 => hashing.hmac_sha384(key, msg, bytes.zeros(n))
         HkdfSha512 => hashing.hmac_sha512(key, msg, bytes.zeros(n))
-        HkdfSha1 => hashing.hmac_sha1(key, msg, bytes.zeros(n))
+        HkdfSha1   => hashing.hmac_sha1(key, msg, bytes.zeros(n))
 
 // Write the hash of `data` into `out`, which must be one digest long.
 fn fill_hash(h: HkdfHash, data: Bytes, var out: Bytes) -> Result<Bytes, TlsKeyFault>
@@ -220,7 +220,7 @@ pub fn hkdf_expand_label(h: HkdfHash, secret: Bytes, label: Str, context: Bytes,
         let info = bytes.u16_be(bytes.len(out)) + bytes.u8(str.len(full)) + bytes.from_str(full)
                  + bytes.u8(bytes.len(context)) + context
         match hkdf.expand(h, secret, info, var out)
-            Ok(r) => Ok(r)
+            Ok(r)  => Ok(r)
             Err(e) => Err(refused(e))
 
 // Derive-Secret: `hkdf_expand_label` with a transcript hash as the
@@ -258,7 +258,7 @@ fn derived(h: HkdfHash, secret: Bytes) -> Result<Bytes, TlsKeyFault>
 // HKDF-Extract with `salt` and `ikm`, as a new buffer.
 fn extract(h: HkdfHash, salt: Bytes, ikm: Bytes) -> Result<Bytes, TlsKeyFault>
     match hkdf.extract(h, salt, ikm, bytes.zeros(hkdf.hash_len(h)))
-        Ok(r) => Ok(r)
+        Ok(r)  => Ok(r)
         // cov: skip — the output buffer is exactly one hash length, the only size extract accepts, so extract cannot refuse here
         Err(e) => Err(refused(e))
 
@@ -374,7 +374,8 @@ pub fn next_sequence(k: TlsTrafficKeys, s: TlsCipherSuite) -> Result<TlsTrafficK
         Ok(TlsTrafficKeys { key: k.key, iv: k.iv, sequence: next })
 
 // The key a Finished message's HMAC is taken under.
-pub fn finished_key(h: HkdfHash, traffic_secret: Bytes, var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+pub fn finished_key(h: HkdfHash, traffic_secret: Bytes,
+                    var out: Bytes) -> Result<Bytes, TlsKeyFault> []
     if bytes.len(out) != hkdf.hash_len(h)
         Err(TlsKeyShortOutput(hkdf.hash_len(h), bytes.len(out)))
     else
@@ -455,17 +456,17 @@ pub fn exporter(s: TlsSecrets, label: Str, context: Bytes,
 impl Error for TlsKeyFault
     fn message(self) -> Str
         match self
-            TlsKeyShortOutput(need, have) =>
+            TlsKeyShortOutput(need, have)  =>
                 "tls key: the output buffer is ${have} bytes, it must be ${need}"
-            TlsKeyLabelTooLong(length) =>
+            TlsKeyLabelTooLong(length)     =>
                 "tls key: the label is ${length} bytes, the most is 255"
-            TlsKeyOutOfOrder(wanted, at) =>
+            TlsKeyOutOfOrder(wanted, at)   =>
                 "tls key: ${wanted} asked for while the schedule is at: ${at}"
-            TlsKeyExpandRefused(reason) =>
+            TlsKeyExpandRefused(reason)    =>
                 "tls key: ${reason}"
-            TlsKeyNoTranscriptToReplace =>
+            TlsKeyNoTranscriptToReplace    =>
                 "tls key: the transcript is empty, there is no ClientHello to replace"
-            TlsKeyContextTooLong(length) =>
+            TlsKeyContextTooLong(length)   =>
                 "tls key: the context is ${length} bytes, the most is 255"
             TlsKeySequenceExhausted(limit) =>
                 "tls key: the sequence number reached ${limit}, the traffic secret must be updated"

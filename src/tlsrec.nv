@@ -142,10 +142,10 @@ pub enum TlsRecordFault
 // ```
 pub fn kind_code(k: TlsContentKind) -> Int []
     match k
-        TlsChangeCipherSpec => 20
-        TlsAlertContent => 21
-        TlsHandshakeContent => 22
-        TlsAppDataContent => 23
+        TlsChangeCipherSpec     => 20
+        TlsAlertContent         => 21
+        TlsHandshakeContent     => 22
+        TlsAppDataContent       => 23
         TlsUnknownContent(code) => code
 
 // The content type a header number names.
@@ -166,7 +166,7 @@ pub fn kind_of_code(code: Int) -> TlsContentKind []
         21 => TlsAlertContent
         22 => TlsHandshakeContent
         23 => TlsAppDataContent
-        _ => TlsUnknownContent(code)
+        _  => TlsUnknownContent(code)
 
 // A reader with the wire ceiling, `TLS_CIPHERTEXT_MAX`.
 pub fn reader() -> TlsRecordReader []
@@ -218,7 +218,10 @@ pub fn take(r: TlsRecordReader) -> Result<TlsRecordTake, TlsRecordFault> []
         if have < total
             Ok(TlsRecordTake { reader: r, step: TlsRecordNeedBytes(total - have) })
         else
-            let moved = TlsRecordReader { buffered: r.buffered, offset: r.offset + total, limit: r.limit, closed: r.closed }
+            let moved = TlsRecordReader { buffered: r.buffered,
+                offset: r.offset + total,
+                limit: r.limit,
+                closed: r.closed }
             Ok(TlsRecordTake { reader: moved, step: TlsRecordReady(head) })
 
 // How many bytes the reader is holding that are not yet a whole record.
@@ -244,7 +247,7 @@ pub fn fragment_of(r: TlsRecordReader, head: TlsRecordHead) -> Bytes []
 pub fn head_at(src: Bytes, off: Int, limit: Int) -> Result<TlsRecordHead, TlsRecordFault> []
     let have = bytes.len(src) - off
     if off < 0 or have < TLS_RECORD_HEADER_BYTES
-        Err(TlsRecordUnderLong(if have < 0 then 0 else have))
+        Err(TlsRecordUnderLong((if have < 0 then 0 else have)))
     else
         let code = bytes.byte_at(src, off) ?? 0
         let version = (bytes.byte_at(src, off + 1) ?? 0) * 256 + (bytes.byte_at(src, off + 2) ?? 0)
@@ -377,13 +380,13 @@ impl Error for TlsRecordFault
         match self
             TlsRecordOverLong(length, limit) =>
                 "tls record: ${length} bytes is over the ${limit}-byte ceiling"
-            TlsRecordUnderLong(have) =>
+            TlsRecordUnderLong(have)         =>
                 "tls record: ${have} bytes is shorter than the 5-byte header"
-            TlsRecordAllPadding =>
+            TlsRecordAllPadding              =>
                 "tls record: the plaintext is all padding, so it has no content type"
             TlsRecordShortBuffer(need, have) =>
                 "tls record: ${need} bytes needed, the buffer has ${have}"
-            TlsRecordAfterClose =>
+            TlsRecordAfterClose              =>
                 "tls record: bytes arrived after the close"
-            TlsRecordEmptyFragment =>
+            TlsRecordEmptyFragment           =>
                 "tls record: a zero-length fragment"

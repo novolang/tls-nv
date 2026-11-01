@@ -543,7 +543,7 @@ pub fn abort(s: TlsSession, alert: TlsAlert) -> Result<TlsStep, TlsHsFault> []
     t.want = 0
     match r
         Err(e) => Err(e)
-        Ok(_) => Ok(TlsStep { session: t, action: next_action(var t) })
+        Ok(_)  => Ok(TlsStep { session: t, action: next_action(var t) })
 
 // Where the handshake stands.
 pub fn state_of(s: TlsSession) -> TlsHsState []
@@ -585,48 +585,48 @@ pub fn tickets_of(s: TlsSession) -> [TlsTicket] []
 // The alert code for a description.
 pub fn alert_code(a: TlsAlert) -> Int []
     match a
-        TlsCloseNotify => 0
-        TlsUnexpectedMessage => 10
-        TlsBadRecordMac => 20
-        TlsHandshakeFailure => 40
-        TlsBadCertificate => 42
-        TlsCertificateExpired => 45
-        TlsCertificateUnknown => 46
-        TlsIllegalParameter => 47
-        TlsUnknownCa => 48
-        TlsDecodeError => 50
-        TlsDecryptError => 51
-        TlsProtocolVersion => 70
-        TlsInsufficientSecurity => 71
-        TlsInternalError => 80
-        TlsMissingExtension => 109
-        TlsUnsupportedExtension => 110
-        TlsUnrecognizedName => 112
+        TlsCloseNotify           => 0
+        TlsUnexpectedMessage     => 10
+        TlsBadRecordMac          => 20
+        TlsHandshakeFailure      => 40
+        TlsBadCertificate        => 42
+        TlsCertificateExpired    => 45
+        TlsCertificateUnknown    => 46
+        TlsIllegalParameter      => 47
+        TlsUnknownCa             => 48
+        TlsDecodeError           => 50
+        TlsDecryptError          => 51
+        TlsProtocolVersion       => 70
+        TlsInsufficientSecurity  => 71
+        TlsInternalError         => 80
+        TlsMissingExtension      => 109
+        TlsUnsupportedExtension  => 110
+        TlsUnrecognizedName      => 112
         TlsNoApplicationProtocol => 120
-        TlsUnknownAlert(code) => code
+        TlsUnknownAlert(code)    => code
 
 // The description an alert code names.
 pub fn alert_of_code(code: Int) -> TlsAlert []
     match code
-        0 => TlsCloseNotify
-        10 => TlsUnexpectedMessage
-        20 => TlsBadRecordMac
-        40 => TlsHandshakeFailure
-        42 => TlsBadCertificate
-        45 => TlsCertificateExpired
-        46 => TlsCertificateUnknown
-        47 => TlsIllegalParameter
-        48 => TlsUnknownCa
-        50 => TlsDecodeError
-        51 => TlsDecryptError
-        70 => TlsProtocolVersion
-        71 => TlsInsufficientSecurity
-        80 => TlsInternalError
+        0   => TlsCloseNotify
+        10  => TlsUnexpectedMessage
+        20  => TlsBadRecordMac
+        40  => TlsHandshakeFailure
+        42  => TlsBadCertificate
+        45  => TlsCertificateExpired
+        46  => TlsCertificateUnknown
+        47  => TlsIllegalParameter
+        48  => TlsUnknownCa
+        50  => TlsDecodeError
+        51  => TlsDecryptError
+        70  => TlsProtocolVersion
+        71  => TlsInsufficientSecurity
+        80  => TlsInternalError
         109 => TlsMissingExtension
         110 => TlsUnsupportedExtension
         112 => TlsUnrecognizedName
         120 => TlsNoApplicationProtocol
-        _ => TlsUnknownAlert(code)
+        _   => TlsUnknownAlert(code)
 
 // Whether an alert ends the connection.
 //
@@ -641,39 +641,39 @@ pub fn is_fatal(a: TlsAlert) -> Bool []
 pub fn alert_for_fault(f: TlsHsFault) -> TlsAlert []
     match f
         TlsHsUnexpectedMessage(_, _) => TlsUnexpectedMessage
-        TlsHsRecordFault(_) => TlsDecodeError
-        TlsHsMsgFault(m) => alert_for_msg(m)
-        TlsHsKeyFault(_) => TlsInternalError
-        TlsHsAeadFault(a) => alert_for_aead(a)
-        TlsHsCertFault(c) => alert_for_cert(c)
-        TlsHsPeerAlert(_) => TlsCloseNotify
-        TlsHsNotOffered(_) => TlsHandshakeFailure
-        TlsHsFinishedMismatch => TlsDecryptError
-        TlsHsNothingPending(_) => TlsInternalError
+        TlsHsRecordFault(_)          => TlsDecodeError
+        TlsHsMsgFault(m)             => alert_for_msg(m)
+        TlsHsKeyFault(_)             => TlsInternalError
+        TlsHsAeadFault(a)            => alert_for_aead(a)
+        TlsHsCertFault(c)            => alert_for_cert(c)
+        TlsHsPeerAlert(_)            => TlsCloseNotify
+        TlsHsNotOffered(_)           => TlsHandshakeFailure
+        TlsHsFinishedMismatch        => TlsDecryptError
+        TlsHsNothingPending(_)       => TlsInternalError
         TlsHsChangeCipherSpecTooLate => TlsUnexpectedMessage
 
 fn alert_for_msg(m: TlsMsgFault) -> TlsAlert
     match m
-        TlsMsgExtensionMissing(_) => TlsMissingExtension
+        TlsMsgExtensionMissing(_)    => TlsMissingExtension
         TlsMsgExtensionNotAllowed(_) => TlsUnsupportedExtension
-        TlsMsgUnsupportedVersion(_) => TlsProtocolVersion
-        TlsMsgBadValue(_, _) => TlsIllegalParameter
-        TlsMsgDuplicateExtension(_) => TlsIllegalParameter
-        _ => TlsDecodeError
+        TlsMsgUnsupportedVersion(_)  => TlsProtocolVersion
+        TlsMsgBadValue(_, _)         => TlsIllegalParameter
+        TlsMsgDuplicateExtension(_)  => TlsIllegalParameter
+        _                            => TlsDecodeError
 
 fn alert_for_aead(a: TlsAeadFault) -> TlsAlert
     match a
-        TlsAeadTagMismatch => TlsBadRecordMac
+        TlsAeadTagMismatch     => TlsBadRecordMac
         TlsAeadTruncated(_, _) => TlsBadRecordMac
-        _ => TlsInternalError
+        _                      => TlsInternalError
 
 fn alert_for_cert(c: TlsVerifyFault) -> TlsAlert
     match c
-        TlsCertExpired(_) => TlsCertificateExpired
-        TlsCertNoTrustAnchor => TlsUnknownCa
-        TlsCertNameMismatch(_) => TlsBadCertificate
+        TlsCertExpired(_)           => TlsCertificateExpired
+        TlsCertNoTrustAnchor        => TlsUnknownCa
+        TlsCertNameMismatch(_)      => TlsBadCertificate
         TlsCertSchemeUnsupported(_) => TlsHandshakeFailure
-        _ => TlsBadCertificate
+        _                           => TlsBadCertificate
 
 // What the state machine refused, in one line.
 //
@@ -691,38 +691,38 @@ impl Error for TlsHsFault
         match self
             TlsHsUnexpectedMessage(saw, at) =>
                 "tls handshake: message type ${tlsmsg.msg_kind_code(saw)} arrived while the state is ${state_name(at)}"
-            TlsHsRecordFault(f) => f.message()
-            TlsHsMsgFault(f) => f.message()
-            TlsHsKeyFault(f) => f.message()
-            TlsHsAeadFault(f) => f.message()
-            TlsHsCertFault(f) => f.message()
-            TlsHsPeerAlert(a) =>
+            TlsHsRecordFault(f)             => f.message()
+            TlsHsMsgFault(f)                => f.message()
+            TlsHsKeyFault(f)                => f.message()
+            TlsHsAeadFault(f)               => f.message()
+            TlsHsCertFault(f)               => f.message()
+            TlsHsPeerAlert(a)               =>
                 "tls handshake: the peer sent alert ${alert_code(a)}"
-            TlsHsNotOffered(what) =>
+            TlsHsNotOffered(what)           =>
                 "tls handshake: the peer chose ${what}, which was not offered"
-            TlsHsFinishedMismatch =>
+            TlsHsFinishedMismatch           =>
                 "tls handshake: the peer's Finished does not match"
-            TlsHsNothingPending(wanted) =>
+            TlsHsNothingPending(wanted)     =>
                 "tls handshake: nothing is pending, this needs ${wanted}"
-            TlsHsChangeCipherSpecTooLate =>
+            TlsHsChangeCipherSpecTooLate    =>
                 "tls handshake: a ChangeCipherSpec record after the handshake completed"
 
 // The name of a state, for the messages.
 pub fn state_name(st: TlsHsState) -> Str []
     match st
-        TlsStart => "start"
-        TlsWaitServerHello => "wait-server-hello"
-        TlsWaitSecondServerHello => "wait-second-server-hello"
-        TlsWaitClientHello => "wait-client-hello"
-        TlsWaitSecondClientHello => "wait-second-client-hello"
+        TlsStart                   => "start"
+        TlsWaitServerHello         => "wait-server-hello"
+        TlsWaitSecondServerHello   => "wait-second-server-hello"
+        TlsWaitClientHello         => "wait-client-hello"
+        TlsWaitSecondClientHello   => "wait-second-client-hello"
         TlsWaitEncryptedExtensions => "wait-encrypted-extensions"
-        TlsWaitCertificate => "wait-certificate"
-        TlsWaitCertificateVerify => "wait-certificate-verify"
-        TlsWaitFinished => "wait-finished"
-        TlsWaitClientFinished => "wait-client-finished"
-        TlsConnected => "connected"
-        TlsClosedState => "closed"
-        TlsFailedState => "failed"
+        TlsWaitCertificate         => "wait-certificate"
+        TlsWaitCertificateVerify   => "wait-certificate-verify"
+        TlsWaitFinished            => "wait-finished"
+        TlsWaitClientFinished      => "wait-client-finished"
+        TlsConnected               => "connected"
+        TlsClosedState             => "closed"
+        TlsFailedState             => "failed"
 
 // ── Inside the state machine ────────────────────────────────────────
 //
@@ -739,22 +739,22 @@ const WANT_SIGNATURE_CHECK = 4
 
 fn m_ok<T>(r: Result<T, TlsMsgFault>) -> Result<T, TlsHsFault>
     match r
-        Ok(v) => Ok(v)
+        Ok(v)  => Ok(v)
         Err(e) => Err(TlsHsMsgFault(e))
 
 fn k_ok<T>(r: Result<T, TlsKeyFault>) -> Result<T, TlsHsFault>
     match r
-        Ok(v) => Ok(v)
+        Ok(v)  => Ok(v)
         Err(e) => Err(TlsHsKeyFault(e))
 
 fn r_ok<T>(r: Result<T, TlsRecordFault>) -> Result<T, TlsHsFault>
     match r
-        Ok(v) => Ok(v)
+        Ok(v)  => Ok(v)
         Err(e) => Err(TlsHsRecordFault(e))
 
 fn a_ok<T>(r: Result<T, TlsAeadFault>) -> Result<T, TlsHsFault>
     match r
-        Ok(v) => Ok(v)
+        Ok(v)  => Ok(v)
         Err(e) => Err(TlsHsAeadFault(e))
 
 fn no_keys() -> TlsTrafficKeys
@@ -783,7 +783,7 @@ fn conclude(var t: TlsSession, r: Result<Int, TlsHsFault>) -> Result<TlsStep, Tl
             t.state = TlsFailedState
             t.want = WANT_NOTHING
             Err(e)
-        Ok(_) => Ok(TlsStep { session: t, action: next_action(var t) })
+        Ok(_)  => Ok(TlsStep { session: t, action: next_action(var t) })
 
 fn next_action(var t: TlsSession) -> TlsAction
     if t.want == WANT_KEY_EXCHANGE
@@ -826,13 +826,15 @@ fn placeholder_check() -> TlsSignatureCheck
 
 // How many more bytes the record layer needs before it has something.
 fn bytes_wanted(var t: TlsSession) -> Int
-    match tlsrec.take(t.reader)
-        Ok(taken) => match taken.step
-            TlsRecordNeedBytes(n) => n
-            // cov: skip — pump takes every whole record, and answers the host's question before this is asked
-            TlsRecordReady(_) => 1
+    let taken = match tlsrec.take(t.reader)
+        Ok(x)  => x
         // cov: skip — pump has already returned a refusal of the same header
-        Err(_) => 1
+        Err(_) =>
+            return 1
+    match taken.step
+        TlsRecordNeedBytes(n) => n
+        // cov: skip — pump takes every whole record, and answers the host's question before this is asked
+        TlsRecordReady(_)     => 1
 
 fn hash_of_suite(suite: TlsCipherSuite) -> HkdfHash
     tlssuite.suite_hash(suite) ?? HkdfSha256
@@ -924,7 +926,10 @@ fn send_hs(var t: TlsSession, msg: Bytes) -> Result<Int, TlsHsFault>
     flush_hs(var t)
 
 fn send_alert(var t: TlsSession, a: TlsAlert) -> Result<Int, TlsHsFault>
-    let level = if a == TlsCloseNotify then 1 else 2
+    let level = if a == TlsCloseNotify
+        1
+    else
+        2
     emit(var t, TlsAlertContent, bytes.u8(level) + bytes.u8(alert_code(a)))
 
 // ── Reading records ─────────────────────────────────────────────────
@@ -943,8 +948,9 @@ fn pump(var t: TlsSession) -> Result<Int, TlsHsFault>
     while go and t.want == WANT_NOTHING and not t.peer_closed and t.state != TlsFailedState
         let taken = r_ok(tlsrec.take(t.reader))!
         match taken.step
-            TlsRecordNeedBytes(_) => go = false
-            TlsRecordReady(head) =>
+            TlsRecordNeedBytes(_) =>
+                go = false
+            TlsRecordReady(head)  =>
                 let frag = tlsrec.fragment_of(taken.reader, head)
                 t.reader = taken.reader
                 on_record(var t, head, frag)!
@@ -986,17 +992,17 @@ fn open_record(var t: TlsSession, frag: Bytes) -> Result<Bytes, TlsHsFault>
 
 fn deliver(var t: TlsSession, kind: TlsContentKind, content: Bytes) -> Result<Int, TlsHsFault>
     match kind
-        TlsHandshakeContent =>
+        TlsHandshakeContent  =>
             t.hs_buf = t.hs_buf + content
             Ok(0)
-        TlsAlertContent => on_alert(var t, content)
-        TlsAppDataContent =>
+        TlsAlertContent      => on_alert(var t, content)
+        TlsAppDataContent    =>
             if t.state == TlsConnected
                 t.plaintext = t.plaintext + content
                 Ok(0)
             else
                 Err(unexpected(var t, TlsUnknownMsgKind(23)))
-        TlsChangeCipherSpec => Err(unexpected(var t, TlsUnknownMsgKind(20)))
+        TlsChangeCipherSpec  => Err(unexpected(var t, TlsUnknownMsgKind(20)))
         TlsUnknownContent(c) => Err(unexpected(var t, TlsUnknownMsgKind(c)))
 
 fn on_alert(var t: TlsSession, content: Bytes) -> Result<Int, TlsHsFault>
@@ -1024,16 +1030,26 @@ fn process_messages(var t: TlsSession) -> Result<Int, TlsHsFault>
             on_message(var t, kind, body, msg)!
     Ok(0)
 
-fn on_message(var t: TlsSession, kind: TlsMsgKind, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+fn on_message(var t: TlsSession, kind: TlsMsgKind, body: Bytes,
+              msg: Bytes) -> Result<Int, TlsHsFault>
     let code = tlsmsg.msg_kind_code(kind)
     match t.state
-        TlsWaitServerHello =>
-            if code == 2 then client_server_hello(var t, body, msg, false) else Err(unexpected(var t, kind))
-        TlsWaitSecondServerHello =>
-            if code == 2 then client_server_hello(var t, body, msg, true) else Err(unexpected(var t, kind))
+        TlsWaitServerHello         =>
+            if code == 2
+                client_server_hello(var t, body, msg, false)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitSecondServerHello   =>
+            if code == 2
+                client_server_hello(var t, body, msg, true)
+            else
+                Err(unexpected(var t, kind))
         TlsWaitEncryptedExtensions =>
-            if code == 8 then client_encrypted_extensions(var t, body, msg) else Err(unexpected(var t, kind))
-        TlsWaitCertificate =>
+            if code == 8
+                client_encrypted_extensions(var t, body, msg)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitCertificate         =>
             if code == 11
                 client_certificate(var t, body, msg)
             elif code == 13
@@ -1042,18 +1058,33 @@ fn on_message(var t: TlsSession, kind: TlsMsgKind, body: Bytes, msg: Bytes) -> R
                 Ok(0)
             else
                 Err(unexpected(var t, kind))
-        TlsWaitCertificateVerify =>
-            if code == 15 then client_certificate_verify(var t, body, msg) else Err(unexpected(var t, kind))
-        TlsWaitFinished =>
-            if code == 20 then client_finished(var t, body, msg) else Err(unexpected(var t, kind))
-        TlsWaitClientHello =>
-            if code == 1 then server_client_hello(var t, body, msg, false) else Err(unexpected(var t, kind))
-        TlsWaitSecondClientHello =>
-            if code == 1 then server_client_hello(var t, body, msg, true) else Err(unexpected(var t, kind))
-        TlsWaitClientFinished =>
-            if code == 20 then server_finished(var t, body, msg) else Err(unexpected(var t, kind))
-        TlsConnected => post_handshake(var t, code, kind, body)
-        _ => Err(unexpected(var t, kind))
+        TlsWaitCertificateVerify   =>
+            if code == 15
+                client_certificate_verify(var t, body, msg)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitFinished            =>
+            if code == 20
+                client_finished(var t, body, msg)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitClientHello         =>
+            if code == 1
+                server_client_hello(var t, body, msg, false)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitSecondClientHello   =>
+            if code == 1
+                server_client_hello(var t, body, msg, true)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitClientFinished      =>
+            if code == 20
+                server_finished(var t, body, msg)
+            else
+                Err(unexpected(var t, kind))
+        TlsConnected               => post_handshake(var t, code, kind, body)
+        _                          => Err(unexpected(var t, kind))
 
 // ── The client ──────────────────────────────────────────────────────
 
@@ -1106,7 +1137,8 @@ fn build_client_hello(var t: TlsSession, share: TlsKeyShareEntry,
     let ch = m_ok(tlsmsg.lift_client_hello(t.random, t.session_id, suites, exts, cfg.msg_limits))!
     m_ok(tlsmsg.write_client_hello(ch))
 
-fn client_server_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool) -> Result<Int, TlsHsFault>
+fn client_server_hello(var t: TlsSession, body: Bytes, msg: Bytes,
+                       second: Bool) -> Result<Int, TlsHsFault>
     let sh = m_ok(tlsmsg.parse_server_hello(body, t.ccfg.msg_limits))!
     m_ok(tlsmsg.selected_version(sh))!
     if sh.legacy_session_id_echo != t.session_id
@@ -1123,7 +1155,8 @@ fn client_server_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool)
     t.transcript = tlskey.transcript_update(rehash(t.transcript, h), msg)
     let share = match sh.key_share
         Some(e) => e
-        None => return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
+        None    =>
+            return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
     if tlsmsg.group_code(share.group) != t.sent_group
         return Err(TlsHsNotOffered("a key share group"))
     if bytes.len(share.key_exchange) != tlsmsg.group_key_bytes(share.group)
@@ -1136,10 +1169,12 @@ fn client_server_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool)
 
 // A HelloRetryRequest: rewrite the transcript, and send a second
 // ClientHello with a share for the group the server asked for.
-fn client_retry(var t: TlsSession, sh: TlsServerHello, msg: Bytes, h: HkdfHash) -> Result<Int, TlsHsFault>
+fn client_retry(var t: TlsSession, sh: TlsServerHello, msg: Bytes,
+                h: HkdfHash) -> Result<Int, TlsHsFault>
     let group = match sh.retry_group
         Some(g) => g
-        None => return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
+        None    =>
+            return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
     let code = tlsmsg.group_code(group)
     if code == t.sent_group
         return Err(TlsHsNotOffered("a group already sent"))
@@ -1151,11 +1186,14 @@ fn client_retry(var t: TlsSession, sh: TlsServerHello, msg: Bytes, h: HkdfHash) 
             found = Some(e)
     let share = match found
         Some(e) => e
-        None => return Err(TlsHsNotOffered("a key share for the requested group"))
+        None    =>
+            return Err(TlsHsNotOffered("a key share for the requested group"))
     var cookie: ?Bytes = None
     match tlsmsg.extension_by_kind(sh.extensions, TlsUnknownExt(44))
-        Some(e) => cookie = Some(e.body)
-        None => cookie = None
+        Some(e) =>
+            cookie = Some(e.body)
+        None    =>
+            cookie = None
     t.suite = sh.suite
     let replaced = k_ok(tlskey.transcript_replace(rehash(t.transcript, h)))!
     t.transcript = tlskey.transcript_update(replaced, msg)
@@ -1167,10 +1205,12 @@ fn client_retry(var t: TlsSession, sh: TlsServerHello, msg: Bytes, h: HkdfHash) 
     t.state = TlsWaitSecondServerHello
     Ok(0)
 
-fn client_encrypted_extensions(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+fn client_encrypted_extensions(var t: TlsSession, body: Bytes,
+                               msg: Bytes) -> Result<Int, TlsHsFault>
     let exts = m_ok(tlsmsg.parse_encrypted_extensions(body, t.ccfg.msg_limits))!
     match tlsmsg.extension_by_kind(exts, TlsAlpnExt)
-        None => t.alpn = ""
+        None    =>
+            t.alpn = ""
         Some(e) =>
             let names = m_ok(tlsmsg.alpn_names(e.body))!
             if list.len(names) != 1 or not list.contains(t.ccfg.alpn, names[0])
@@ -1286,7 +1326,7 @@ fn verdict_inner(var t: TlsSession, which: Int, fault: ?TlsVerifyFault) -> Resul
     t.want = WANT_NOTHING
     match fault
         Some(f) => Err(TlsHsCertFault(f))
-        None =>
+        None    =>
             if which == WANT_CERTIFICATE
                 t.state = TlsWaitCertificateVerify
             else
@@ -1294,7 +1334,8 @@ fn verdict_inner(var t: TlsSession, which: Int, fault: ?TlsVerifyFault) -> Resul
                 t.sig_check = None
             pump(var t)
 
-fn post_handshake(var t: TlsSession, code: Int, kind: TlsMsgKind, body: Bytes) -> Result<Int, TlsHsFault>
+fn post_handshake(var t: TlsSession, code: Int, kind: TlsMsgKind,
+                  body: Bytes) -> Result<Int, TlsHsFault>
     if code == 4 and t.role == TlsClientRole
         let tk = m_ok(tlsmsg.parse_ticket(body, t.ccfg.msg_limits))!
         if t.ccfg.keep_tickets
@@ -1342,7 +1383,8 @@ fn our_share(var t: TlsSession, code: Int) -> ?TlsKeyShareEntry
             found = Some(e)
     found
 
-fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool) -> Result<Int, TlsHsFault>
+fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes,
+                       second: Bool) -> Result<Int, TlsHsFault>
     let cfg = t.scfg
     let ch = m_ok(tlsmsg.parse_client_hello(body, cfg.msg_limits))!
     if not tlsmsg.offers_tls13(ch)
@@ -1354,7 +1396,8 @@ fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool)
             suite = Some(su)
     let chosen = match suite
         Some(su) => su
-        None => return Err(TlsHsNotOffered("a common cipher suite"))
+        None     =>
+            return Err(TlsHsNotOffered("a common cipher suite"))
     if second and tlssuite.suite_code(chosen) != tlssuite.suite_code(t.suite)
         return Err(TlsHsNotOffered("the cipher suite of the first hello"))
     let supported = scheme_codes(cfg.schemes)
@@ -1364,12 +1407,15 @@ fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool)
             scheme = Some(sc)
     let signing = match scheme
         Some(sc) => sc
-        None => return Err(TlsHsNotOffered("a common signature scheme"))
+        None     =>
+            return Err(TlsHsNotOffered("a common signature scheme"))
     var alpn = ""
     if list.len(cfg.alpn) > 0 and list.len(ch.alpn) > 0
         match tlsmsg.alpn_pick(ch.alpn, cfg.alpn)
-            Some(p) => alpn = p
-            None => return Err(TlsHsNotOffered("an application protocol"))
+            Some(p) =>
+                alpn = p
+            None    =>
+                return Err(TlsHsNotOffered("an application protocol"))
     let h = hash_of_suite(chosen)
     let ours = group_codes(available_groups(cfg.groups))
     var share: ?TlsKeyShareEntry = None
@@ -1382,7 +1428,7 @@ fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool)
     t.session_id = bytes.clone(ch.legacy_session_id)
     t.transcript = tlskey.transcript_update(rehash(t.transcript, h), msg)
     match share
-        None =>
+        None    =>
             if second
                 return Err(TlsHsNotOffered("a key share group"))
             return server_retry(var t, ch, h)
@@ -1406,7 +1452,8 @@ fn server_retry(var t: TlsSession, ch: TlsClientHello, h: HkdfHash) -> Result<In
             pick = Some(g)
     let group = match pick
         Some(g) => g
-        None => return Err(TlsHsNotOffered("a common key exchange group"))
+        None    =>
+            return Err(TlsHsNotOffered("a common key exchange group"))
     let replaced = k_ok(tlskey.transcript_replace(t.transcript))!
     let sv = m_ok(tlsmsg.supported_versions_extension(TlsServerRole))!
     let hrr = m_ok(tlsmsg.lift_server_hello(tlsmsg.hello_retry_random(), t.session_id, t.suite,
@@ -1448,7 +1495,8 @@ fn send_server_flight(var t: TlsSession) -> Result<Int, TlsHsFault>
     var entries: [TlsCertEntry] = []
     for c in t.scfg.chain
         list.push(entries, TlsCertEntry { cert: c, extensions: [] })
-    queue_hs(var t, m_ok(tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(0), entries: entries }))!)!
+    queue_hs(var t,
+        m_ok(tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(0), entries: entries }))!)!
     let n = hkdf.hash_len(t.transcript.hash)
     let th = k_ok(tlskey.transcript_hash(t.transcript, bytes.zeros(n)))!
     t.pending_sig = Some(tlsmsg.verify_context(TlsServerRole, th))
@@ -1462,7 +1510,8 @@ fn signature_inner(var t: TlsSession, signature: Bytes) -> Result<Int, TlsHsFaul
     t.pending_sig = None
     let h = t.transcript.hash
     let n = hkdf.hash_len(h)
-    queue_hs(var t, m_ok(tlsmsg.write_certificate_verify(TlsCertVerifyMsg { scheme: chosen_scheme(var t), signature: signature }))!)!
+    queue_hs(var t,
+        m_ok(tlsmsg.write_certificate_verify(TlsCertVerifyMsg { scheme: chosen_scheme(var t), signature: signature }))!)!
     let ssec = k_ok(tlskey.handshake_secret_of(t.secrets, TlsServerRole))!
     let fk = k_ok(tlskey.finished_key(h, ssec, bytes.zeros(n)))!
     let mine = k_ok(tlskey.finished_verify(h, fk, t.transcript, bytes.zeros(n)))!

@@ -18,13 +18,13 @@ fn hx(s: Str) -> Bytes
 
 fn hexof(r: Result<Bytes, TlsKeyFault>) -> Str
     match r
-        Ok(b) => bytes.to_hex(b)
+        Ok(b)  => bytes.to_hex(b)
         Err(e) => e.message()
 
 fn secrets_hex(r: Result<TlsSecrets, TlsKeyFault>, role: TlsRole, apps: Bool) -> Str
     match r
         Err(e) => e.message()
-        Ok(s) =>
+        Ok(s)  =>
             if apps
                 hexof(tlskey.traffic_secret_of(s, role))
             else
@@ -77,70 +77,84 @@ fn ladder_to_application() -> Result<TlsSecrets, TlsKeyFault>
 fn hs_keys_hex(role: TlsRole) -> Str
     match ladder_to_handshake()
         Err(e) => e.message()
-        Ok(s) =>
+        Ok(s)  =>
             match tlskey.handshake_secret_of(s, role)
-                Err(e) => e.message()
+                Err(e)  => e.message()
                 Ok(sec) => keys_hex(sec)
 
 fn ap_keys_hex(role: TlsRole) -> Str
     match ladder_to_application()
         Err(e) => e.message()
-        Ok(s) =>
+        Ok(s)  =>
             match tlskey.traffic_secret_of(s, role)
-                Err(e) => e.message()
+                Err(e)  => e.message()
                 Ok(sec) => keys_hex(sec)
 
 fn keys_hex(secret: Bytes) -> Str
     match tlskey.traffic_keys(HkdfSha256, secret, TlsAes128GcmSha256)
         Err(e) => e.message()
-        Ok(k) => bytes.to_hex(k.key) + " " + bytes.to_hex(k.iv) + " " + "${k.sequence}"
+        Ok(k)  => bytes.to_hex(k.key) + " " + bytes.to_hex(k.iv) + " " + "${k.sequence}"
 
 @test
 fn test_rfc8448_transcript_hashes() [io]
     test.case("the empty transcript hashes to SHA-256 of nothing")
-    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha256, bytes.zeros(32))), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-    test.assert_eq_str(hexof(tlskey.transcript_hash(tlskey.transcript(HkdfSha256), bytes.zeros(32))), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha256, bytes.zeros(32))),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    test.assert_eq_str(hexof(tlskey.transcript_hash(tlskey.transcript(HkdfSha256), bytes.zeros(32))),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 
     test.case("through the ServerHello")
-    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sh(), bytes.zeros(32))), "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8")
+    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sh(), bytes.zeros(32))),
+        "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8")
     test.assert_eq(tlskey.transcript_len(through_sh()), 2)
 
     test.case("through the server's Finished")
-    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sfin(), bytes.zeros(32))), "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13")
+    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sfin(), bytes.zeros(32))),
+        "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13")
 
     test.case("through the client's Finished")
-    test.assert_eq_str(hexof(tlskey.transcript_hash(through_cfin(), bytes.zeros(32))), "209145a96ee8e2a122ff810047cc952684658d6049e86429426db87c54ad143d")
+    test.assert_eq_str(hexof(tlskey.transcript_hash(through_cfin(), bytes.zeros(32))),
+        "209145a96ee8e2a122ff810047cc952684658d6049e86429426db87c54ad143d")
 
     test.case("a wrong-sized output buffer is refused")
-    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sh(), bytes.zeros(31))), "tls key: the output buffer is 31 bytes, it must be 32")
-    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha256, bytes.zeros(3))), "tls key: the output buffer is 3 bytes, it must be 32")
+    test.assert_eq_str(hexof(tlskey.transcript_hash(through_sh(), bytes.zeros(31))),
+        "tls key: the output buffer is 31 bytes, it must be 32")
+    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha256, bytes.zeros(3))),
+        "tls key: the output buffer is 3 bytes, it must be 32")
 
 @test
 fn test_rfc8448_ladder() [io]
     test.case("the early secret")
     match tlskey.without_psk(tlskey.schedule(HkdfSha256))
         Err(e) => test.fail(e.message())
-        Ok(s) => test.assert_eq_str(bytes.to_hex(s.early), "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
+        Ok(s)  => test.assert_eq_str(bytes.to_hex(s.early), "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
 
     test.case("the handshake secret")
     match tlskey.without_psk(tlskey.schedule(HkdfSha256))
         Err(e) => test.fail(e.message())
         Ok(s1) => match tlskey.with_shared_secret(s1, hx("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d"))
             Err(e) => test.fail(e.message())
-            Ok(s2) => test.assert_eq_str(bytes.to_hex(s2.handshake), "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac")
+            Ok(s2) => test.assert_eq_str(bytes.to_hex(s2.handshake),
+                "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac")
 
     test.case("the two handshake traffic secrets")
-    test.assert_eq_str(secrets_hex(ladder_to_handshake(), TlsClientRole, false), "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21")
-    test.assert_eq_str(secrets_hex(ladder_to_handshake(), TlsServerRole, false), "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38")
+    test.assert_eq_str(secrets_hex(ladder_to_handshake(), TlsClientRole, false),
+        "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21")
+    test.assert_eq_str(secrets_hex(ladder_to_handshake(), TlsServerRole, false),
+        "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38")
 
     test.case("the master secret and the application secrets")
     match ladder_to_application()
         Err(e) => test.fail(e.message())
-        Ok(s) =>
-            test.assert_eq_str(bytes.to_hex(s.master), "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919")
-            test.assert_eq_str(bytes.to_hex(s.exporter_master), "fe22f881176eda18eb8f44529e6792c50c9a3f89452f68d8ae311b4309d3cf50")
-    test.assert_eq_str(secrets_hex(ladder_to_application(), TlsClientRole, true), "9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5")
-    test.assert_eq_str(secrets_hex(ladder_to_application(), TlsServerRole, true), "a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643")
+        Ok(s)  =>
+            test.assert_eq_str(bytes.to_hex(s.master),
+                "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919")
+            test.assert_eq_str(bytes.to_hex(s.exporter_master),
+                "fe22f881176eda18eb8f44529e6792c50c9a3f89452f68d8ae311b4309d3cf50")
+    test.assert_eq_str(secrets_hex(ladder_to_application(), TlsClientRole, true),
+        "9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5")
+    test.assert_eq_str(secrets_hex(ladder_to_application(), TlsServerRole, true),
+        "a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643")
 
     test.case("the keys and IVs of each direction, from sequence zero")
     test.assert_eq_str(hs_keys_hex(TlsServerRole), "3fce516009c21727d0f2e4e86ee403bc 5d313eb2671276ee13000b30 0")
@@ -153,7 +167,7 @@ fn test_rfc8448_finished_and_resumption() [io]
     test.case("the server's Finished key and verify_data")
     match ladder_to_application()
         Err(e) => test.fail(e.message())
-        Ok(s) =>
+        Ok(s)  =>
             let ssec = hexof(tlskey.handshake_secret_of(s, TlsServerRole))
             match tlskey.handshake_secret_of(s, TlsServerRole)
                 Err(e) => test.fail(e.message())
@@ -162,58 +176,75 @@ fn test_rfc8448_finished_and_resumption() [io]
                     test.assert_eq_str(hexof(fk), "008d3b66f816ea559f96b537e885c31fc068bf492c652f01f288a1d8cdc19fc8")
                     match fk
                         Err(e) => test.fail(e.message())
-                        Ok(k) =>
-                            let want = tlskey.finished_verify(HkdfSha256, k, tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(through_sh(), m_ee()), m_cert()), m_cv()), bytes.zeros(32))
-                            test.assert_eq_str(hexof(want), "9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
-                            test.assert(tlskey.finished_matches(hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718"), hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")))
-                            test.assert(not tlskey.finished_matches(hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718"), hx("a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")))
+                        Ok(k)  =>
+                            let want = tlskey.finished_verify(HkdfSha256, k, tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(through_sh(), m_ee()), m_cert()),
+                                m_cv()),
+                            bytes.zeros(32))
+                            test.assert_eq_str(hexof(want),
+                                "9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
+                            test.assert(tlskey.finished_matches(hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718"),
+                                hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")))
+                            test.assert(not tlskey.finished_matches(hx("9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718"),
+                                hx("a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")))
                             test.assert(not tlskey.finished_matches(hx("00"), hx("0000")))
 
     test.case("the client's Finished key and verify_data")
     match ladder_to_application()
         Err(e) => test.fail(e.message())
-        Ok(s) => match tlskey.handshake_secret_of(s, TlsClientRole)
+        Ok(s)  => match tlskey.handshake_secret_of(s, TlsClientRole)
             Err(e) => test.fail(e.message())
             Ok(ch) =>
                 let fk = tlskey.finished_key(HkdfSha256, ch, bytes.zeros(32))
                 test.assert_eq_str(hexof(fk), "b80ad01015fb2f0bd65ff7d4da5d6bf83f84821d1f87fdc7d3c75b5a7b42d9c4")
                 match fk
                     Err(e) => test.fail(e.message())
-                    Ok(k) => test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha256, k, through_sfin(), bytes.zeros(32))), "a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")
+                    Ok(k)  => test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha256, k, through_sfin(), bytes.zeros(32))),
+                        "a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")
 
     test.case("the resumption master secret and the ticket PSK")
     match ladder_to_application()
         Err(e) => test.fail(e.message())
-        Ok(s) =>
+        Ok(s)  =>
             let rms = tlskey.resumption_secret(s, through_cfin(), bytes.zeros(32))
             test.assert_eq_str(hexof(rms), "7df235f2031d2a051287d02b0241b0bfdaf86cc856231f2d5aba46c434ec196c")
             match rms
                 Err(e) => test.fail(e.message())
-                Ok(r) => test.assert_eq_str(hexof(tlskey.ticket_psk(HkdfSha256, r, hx("0000"), bytes.zeros(32))), "4ecd0eb6ec3b4d87f5d6028f922ca4c5851a277fd41311c9e62d2c9492e1c4f3")
+                Ok(r)  => test.assert_eq_str(hexof(tlskey.ticket_psk(HkdfSha256, r, hx("0000"), bytes.zeros(32))),
+                    "4ecd0eb6ec3b4d87f5d6028f922ca4c5851a277fd41311c9e62d2c9492e1c4f3")
 
     test.case("a Finished output of the wrong size is refused")
-    test.assert_eq_str(hexof(tlskey.finished_key(HkdfSha256, bytes.zeros(32), bytes.zeros(5))), "tls key: the output buffer is 5 bytes, it must be 32")
-    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha256, bytes.zeros(32), through_sh(), bytes.zeros(5))), "tls key: the output buffer is 5 bytes, it must be 32")
+    test.assert_eq_str(hexof(tlskey.finished_key(HkdfSha256, bytes.zeros(32), bytes.zeros(5))),
+        "tls key: the output buffer is 5 bytes, it must be 32")
+    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha256, bytes.zeros(32), through_sh(), bytes.zeros(5))),
+        "tls key: the output buffer is 5 bytes, it must be 32")
 
 @test
 fn test_rfc8448_hello_retry_request() [io]
     test.case("the transcript after a HelloRetryRequest starts from message_hash")
-    var t = tlskey.transcript_update(tlskey.transcript(HkdfSha256), hx("010000b00303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010000810000000b0009000006736572766572ff01000100000a00080006001d00170018003300260024001d0020e8e8e3f3b93a25ed97a14a7dcacb8a272c6288e585c6484d05262fcad062ad1f002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001"))
+    var t = tlskey.transcript_update(tlskey.transcript(HkdfSha256),
+        hx("010000b00303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010000810000000b0009000006736572766572ff01000100000a00080006001d00170018003300260024001d0020e8e8e3f3b93a25ed97a14a7dcacb8a272c6288e585c6484d05262fcad062ad1f002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001"))
     match tlskey.transcript_replace(t)
         Err(e) => test.fail(e.message())
-        Ok(r) =>
+        Ok(r)  =>
             test.assert_eq(tlskey.transcript_len(r), 1)
-            let t2 = tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(r, hx("020000ac0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000084003300020017002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002b00020304")), hx("010001fc0303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010001cd0000000b0009000006736572766572ff01000100000a00080006001d001700180033004700450017004104a6da7392ec591e17abfd535964b99894d13befb221b3def2ebe3830eac8f0151812677c4d6d2237e85cf01d6910cfb83954e76ba7352830534159897e8065780002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002d00020101001c00024001001500af00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")), hx("020000770303bb341d847fd789c47c387172dc0c9bf147fccacb5043d86ca4c598d3ff571b9800130100004f003300450017004104583e054b7a66672ae020ad9d2686fcc85b5ad41a134a0f03ee72b893052bd85b4c8de6776f5b04ac07d83540eab3e3d9c547bc6528c4317d294686093a6cad7d002b00020304"))
-            test.assert_eq_str(hexof(tlskey.transcript_hash(t2, bytes.zeros(32))), "8aa8e828ec2f8a884fec95a3139de01c15a3daa7ff5bfc3f4bfcc21b438d7bf8")
+            let t2 = tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(r,
+                hx("020000ac0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000084003300020017002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002b00020304")),
+            hx("010001fc0303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010001cd0000000b0009000006736572766572ff01000100000a00080006001d001700180033004700450017004104a6da7392ec591e17abfd535964b99894d13befb221b3def2ebe3830eac8f0151812677c4d6d2237e85cf01d6910cfb83954e76ba7352830534159897e8065780002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002d00020101001c00024001001500af00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
+            hx("020000770303bb341d847fd789c47c387172dc0c9bf147fccacb5043d86ca4c598d3ff571b9800130100004f003300450017004104583e054b7a66672ae020ad9d2686fcc85b5ad41a134a0f03ee72b893052bd85b4c8de6776f5b04ac07d83540eab3e3d9c547bc6528c4317d294686093a6cad7d002b00020304"))
+            test.assert_eq_str(hexof(tlskey.transcript_hash(t2, bytes.zeros(32))),
+                "8aa8e828ec2f8a884fec95a3139de01c15a3daa7ff5bfc3f4bfcc21b438d7bf8")
 
     test.case("appending in the obvious order gives a different hash")
-    let wrong = tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(t, hx("020000ac0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000084003300020017002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002b00020304")), hx("010001fc0303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010001cd0000000b0009000006736572766572ff01000100000a00080006001d001700180033004700450017004104a6da7392ec591e17abfd535964b99894d13befb221b3def2ebe3830eac8f0151812677c4d6d2237e85cf01d6910cfb83954e76ba7352830534159897e8065780002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002d00020101001c00024001001500af00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")), hx("020000770303bb341d847fd789c47c387172dc0c9bf147fccacb5043d86ca4c598d3ff571b9800130100004f003300450017004104583e054b7a66672ae020ad9d2686fcc85b5ad41a134a0f03ee72b893052bd85b4c8de6776f5b04ac07d83540eab3e3d9c547bc6528c4317d294686093a6cad7d002b00020304"))
+    let wrong = tlskey.transcript_update(tlskey.transcript_update(tlskey.transcript_update(t,
+        hx("020000ac0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000084003300020017002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002b00020304")),
+    hx("010001fc0303b0b1c5a5aa37c5919f2ed1d5c6fff7fcb7849716945a2b8cee9258a346677b6f000006130113031302010001cd0000000b0009000006736572766572ff01000100000a00080006001d001700180033004700450017004104a6da7392ec591e17abfd535964b99894d13befb221b3def2ebe3830eac8f0151812677c4d6d2237e85cf01d6910cfb83954e76ba7352830534159897e8065780002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002d00020101001c00024001001500af00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
+    hx("020000770303bb341d847fd789c47c387172dc0c9bf147fccacb5043d86ca4c598d3ff571b9800130100004f003300450017004104583e054b7a66672ae020ad9d2686fcc85b5ad41a134a0f03ee72b893052bd85b4c8de6776f5b04ac07d83540eab3e3d9c547bc6528c4317d294686093a6cad7d002b00020304"))
     test.assert(hexof(tlskey.transcript_hash(wrong, bytes.zeros(32))) != "8aa8e828ec2f8a884fec95a3139de01c15a3daa7ff5bfc3f4bfcc21b438d7bf8")
 
     test.case("an empty transcript has nothing to replace")
     match tlskey.transcript_replace(tlskey.transcript(HkdfSha256))
         Err(e) => test.assert_eq_str(e.message(), "tls key: the transcript is empty, there is no ClientHello to replace")
-        Ok(_) => test.fail("empty")
+        Ok(_)  => test.fail("empty")
 
 fn msg(i: Int) -> Bytes
     var b = bytes.zeros(40 + i)
@@ -244,42 +275,57 @@ fn test_sha384_ladder_against_python() [io]
     test.case("the SHA-384 ladder, secret by secret")
     match ladder384()
         Err(e) => test.fail(e.message())
-        Ok(s) =>
-            test.assert_eq_str(bytes.to_hex(s.early), "7ee8206f5570023e6dc7519eb1073bc4e791ad37b5c382aa10ba18e2357e716971f9362f2c2fe2a76bfd78dfec4ea9b5")
-            test.assert_eq_str(bytes.to_hex(s.handshake), "ae029e6a8e0799635f1da030cbd3ca0d7aa666699148074ed92a9375a7de395067abc0ac9625ac4643e19b5d314567de")
-            test.assert_eq_str(bytes.to_hex(s.client_handshake), "44257a2897b306cae8dbb196e757697546ac45d62a3760a6d6728d58b498678bc31797104d5e20ce05d639f145d46ba7")
-            test.assert_eq_str(bytes.to_hex(s.server_handshake), "a7cc4a3616d5c7cc08fd85fe7169cf858eb521d123c0445d10a97a721f2f82811996d20b22f81103017ea28c5f701a63")
-            test.assert_eq_str(bytes.to_hex(s.master), "428d35afcfde4efe133b5b63538e6735ebc1ff4e08e8790b56e1d5a0877f6360d123aa0bda1e3b09af7cd8ddabf75e5e")
-            test.assert_eq_str(bytes.to_hex(s.client_traffic), "64512fac29658a25326f8c581428c096b6a32a27156d8d8c97240ac7f1a6255417f011f72f349c489368400291035c29")
-            test.assert_eq_str(bytes.to_hex(s.server_traffic), "4ced39ae1480459b1fa4f04c8a9d7c9065d8142d6008b3228c99c1416ab395c8e788bbf983a5c1786e2126262758144b")
-            test.assert_eq_str(bytes.to_hex(s.exporter_master), "2bf9bedde02d6e7f3f4ef76875d0c715fca0203b234e527cb58ffc5ebd1092c3fb39a7a23a3f9a46569aebcdd11f85df")
+        Ok(s)  =>
+            test.assert_eq_str(bytes.to_hex(s.early),
+                "7ee8206f5570023e6dc7519eb1073bc4e791ad37b5c382aa10ba18e2357e716971f9362f2c2fe2a76bfd78dfec4ea9b5")
+            test.assert_eq_str(bytes.to_hex(s.handshake),
+                "ae029e6a8e0799635f1da030cbd3ca0d7aa666699148074ed92a9375a7de395067abc0ac9625ac4643e19b5d314567de")
+            test.assert_eq_str(bytes.to_hex(s.client_handshake),
+                "44257a2897b306cae8dbb196e757697546ac45d62a3760a6d6728d58b498678bc31797104d5e20ce05d639f145d46ba7")
+            test.assert_eq_str(bytes.to_hex(s.server_handshake),
+                "a7cc4a3616d5c7cc08fd85fe7169cf858eb521d123c0445d10a97a721f2f82811996d20b22f81103017ea28c5f701a63")
+            test.assert_eq_str(bytes.to_hex(s.master),
+                "428d35afcfde4efe133b5b63538e6735ebc1ff4e08e8790b56e1d5a0877f6360d123aa0bda1e3b09af7cd8ddabf75e5e")
+            test.assert_eq_str(bytes.to_hex(s.client_traffic),
+                "64512fac29658a25326f8c581428c096b6a32a27156d8d8c97240ac7f1a6255417f011f72f349c489368400291035c29")
+            test.assert_eq_str(bytes.to_hex(s.server_traffic),
+                "4ced39ae1480459b1fa4f04c8a9d7c9065d8142d6008b3228c99c1416ab395c8e788bbf983a5c1786e2126262758144b")
+            test.assert_eq_str(bytes.to_hex(s.exporter_master),
+                "2bf9bedde02d6e7f3f4ef76875d0c715fca0203b234e527cb58ffc5ebd1092c3fb39a7a23a3f9a46569aebcdd11f85df")
 
             test.case("AES-256 keys of the server's application secret")
             match tlskey.traffic_keys(HkdfSha384, s.server_traffic, TlsAes256GcmSha384)
                 Err(e) => test.fail(e.message())
-                Ok(k) =>
-                    test.assert_eq_str(bytes.to_hex(k.key), "f467347ced63c788284215bdd902c318d9c20451198d6a9fe3217f2a35aad339")
+                Ok(k)  =>
+                    test.assert_eq_str(bytes.to_hex(k.key),
+                        "f467347ced63c788284215bdd902c318d9c20451198d6a9fe3217f2a35aad339")
                     test.assert_eq_str(bytes.to_hex(k.iv), "af12269fa31f4210b445851a")
 
             test.case("KeyUpdate ratchets the traffic secret one way")
-            test.assert_eq_str(hexof(tlskey.update_traffic_secret(HkdfSha384, s.server_traffic, bytes.zeros(48))), "9f2148c2dd71483c402431c83eb139bede2ecb014a8b49bf52749724b21a72b1dd3e1925986d1772707b2796651ffa14")
+            test.assert_eq_str(hexof(tlskey.update_traffic_secret(HkdfSha384, s.server_traffic, bytes.zeros(48))),
+                "9f2148c2dd71483c402431c83eb139bede2ecb014a8b49bf52749724b21a72b1dd3e1925986d1772707b2796651ffa14")
 
             test.case("the exporter binds a label and a context")
-            test.assert_eq_str(hexof(tlskey.exporter(s, "my label", bytes.from_str("binding"), bytes.zeros(20))), "54824e4ae711190c53ed295576416f625f47c6d7")
+            test.assert_eq_str(hexof(tlskey.exporter(s, "my label", bytes.from_str("binding"), bytes.zeros(20))),
+                "54824e4ae711190c53ed295576416f625f47c6d7")
 
             test.case("Finished over SHA-384")
             match tlskey.finished_key(HkdfSha384, s.server_handshake, bytes.zeros(48))
                 Err(e) => test.fail(e.message())
-                Ok(k) =>
-                    test.assert_eq_str(bytes.to_hex(k), "bf292565ee77ad857874370886e9d8e15dc018e8a9d134136abcde3f51d3400fe43692391388f095ab7ee2c91a1aa913")
-                    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha384, k, t384(4), bytes.zeros(48))), "ea8bd0e6a80a6150fc6cc92ea7973f4c6560fc77df964a85ab955c91a023fa62424f0ecfbb74f8d53c86a6fea57096d8")
+                Ok(k)  =>
+                    test.assert_eq_str(bytes.to_hex(k),
+                        "bf292565ee77ad857874370886e9d8e15dc018e8a9d134136abcde3f51d3400fe43692391388f095ab7ee2c91a1aa913")
+                    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha384, k, t384(4), bytes.zeros(48))),
+                        "ea8bd0e6a80a6150fc6cc92ea7973f4c6560fc77df964a85ab955c91a023fa62424f0ecfbb74f8d53c86a6fea57096d8")
 
             test.case("the resumption secret and a ticket PSK over SHA-384")
             match tlskey.resumption_secret(s, t384(6), bytes.zeros(48))
                 Err(e) => test.fail(e.message())
-                Ok(r) =>
-                    test.assert_eq_str(bytes.to_hex(r), "7263f81d64a9b5ed29743b1a9bcc6fda40ccb6f12b628f22f1cde25bb2f54b743ffdc97f81bf94ad49063b3a983a0c0f")
-                    test.assert_eq_str(hexof(tlskey.ticket_psk(HkdfSha384, r, hx("0102"), bytes.zeros(48))), "1bc870c3bc7692e604025a708429bd506b929dd6383e12c99eebe65d28a3cd6d2effaad9f142981e1e342c4e0a24ce9d")
+                Ok(r)  =>
+                    test.assert_eq_str(bytes.to_hex(r),
+                        "7263f81d64a9b5ed29743b1a9bcc6fda40ccb6f12b628f22f1cde25bb2f54b743ffdc97f81bf94ad49063b3a983a0c0f")
+                    test.assert_eq_str(hexof(tlskey.ticket_psk(HkdfSha384, r, hx("0102"), bytes.zeros(48))),
+                        "1bc870c3bc7692e604025a708429bd506b929dd6383e12c99eebe65d28a3cd6d2effaad9f142981e1e342c4e0a24ce9d")
 
 @test
 fn test_psk_and_hash_helpers() [io]
@@ -289,77 +335,94 @@ fn test_psk_and_hash_helpers() [io]
         bytes.set_u8(psk, i, i)
     match tlskey.with_psk(tlskey.schedule(HkdfSha256), psk)
         Err(e) => test.fail(e.message())
-        Ok(s) => test.assert_eq_str(bytes.to_hex(s.early), "46bd320605c5a6b6163ab70bc6345b92a5f908e79fe58979c23ebb47d1a5e307")
+        Ok(s)  => test.assert_eq_str(bytes.to_hex(s.early), "46bd320605c5a6b6163ab70bc6345b92a5f908e79fe58979c23ebb47d1a5e307")
 
     test.case("every hash the transcript can run on has a digest length")
-    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha384, bytes.zeros(48))), "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
-    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha512, bytes.zeros(64))), "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")
-    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha1, bytes.zeros(20))), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha384, bytes.zeros(48))),
+        "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
+    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha512, bytes.zeros(64))),
+        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")
+    test.assert_eq_str(hexof(tlskey.empty_transcript_hash(HkdfSha1, bytes.zeros(20))),
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709")
     var t5 = tlskey.transcript(HkdfSha512)
     t5 = tlskey.transcript_update(t5, bytes.from_str("abc"))
-    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha512, bytes.zeros(64), t5, bytes.zeros(64))), "b675796dd6ea747f66bfd13e79868d477d9b2251395a74e7dcf3ffde2c7151689cc39a47774ce1fad116d6cf4018df36685827020cb11c0ce4c49ab63871e8ce")
+    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha512, bytes.zeros(64), t5, bytes.zeros(64))),
+        "b675796dd6ea747f66bfd13e79868d477d9b2251395a74e7dcf3ffde2c7151689cc39a47774ce1fad116d6cf4018df36685827020cb11c0ce4c49ab63871e8ce")
     var t1 = tlskey.transcript(HkdfSha1)
     t1 = tlskey.transcript_update(t1, bytes.from_str("abc"))
-    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha1, bytes.zeros(20), t1, bytes.zeros(20))), "5f9e9f2870d97c1084c4717078be97fba0ad9b2e")
+    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha1, bytes.zeros(20), t1, bytes.zeros(20))),
+        "5f9e9f2870d97c1084c4717078be97fba0ad9b2e")
     var t3 = tlskey.transcript(HkdfSha384)
     t3 = tlskey.transcript_update(t3, bytes.from_str("abc"))
-    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha384, bytes.zeros(48), t3, bytes.zeros(48))), "40042a87127f8425dc40992a78c0c93f9fd51cc62b72ac0e26a638b7a3f77fbc3d5b225448daa153aba8f3b0cc219b11")
+    test.assert_eq_str(hexof(tlskey.finished_verify(HkdfSha384, bytes.zeros(48), t3, bytes.zeros(48))),
+        "40042a87127f8425dc40992a78c0c93f9fd51cc62b72ac0e26a638b7a3f77fbc3d5b225448daa153aba8f3b0cc219b11")
 
 @test
 fn test_refusals() [io]
     test.case("the ladder refuses steps taken out of turn")
     let s0 = tlskey.schedule(HkdfSha256)
     match tlskey.with_shared_secret(s0, bytes.zeros(32))
-        Err(e) => test.assert_eq_str(e.message(), "tls key: handshake secret asked for while the schedule is at: nothing derived")
-        Ok(_) => test.fail("no early secret yet")
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls key: handshake secret asked for while the schedule is at: nothing derived")
+        Ok(_)  => test.fail("no early secret yet")
     match tlskey.advance_to_handshake(s0, through_sh())
-        Err(e) => test.assert_eq_str(e.message(), "tls key: handshake traffic secrets asked for while the schedule is at: nothing derived")
-        Ok(_) => test.fail("out of order")
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls key: handshake traffic secrets asked for while the schedule is at: nothing derived")
+        Ok(_)  => test.fail("out of order")
     match tlskey.advance_to_application(s0, through_sh())
-        Err(e) => test.assert_eq_str(e.message(), "tls key: application secrets asked for while the schedule is at: nothing derived")
-        Ok(_) => test.fail("out of order")
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls key: application secrets asked for while the schedule is at: nothing derived")
+        Ok(_)  => test.fail("out of order")
     match tlskey.handshake_secret_of(s0, TlsClientRole)
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("out of order")
+        Ok(_)  => test.fail("out of order")
     match tlskey.traffic_secret_of(s0, TlsClientRole)
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("out of order")
+        Ok(_)  => test.fail("out of order")
     match tlskey.resumption_secret(s0, through_sh(), bytes.zeros(32))
-        Err(e) => test.assert_eq_str(e.message(), "tls key: resumption secret asked for while the schedule is at: nothing derived")
-        Ok(_) => test.fail("out of order")
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls key: resumption secret asked for while the schedule is at: nothing derived")
+        Ok(_)  => test.fail("out of order")
     match tlskey.exporter(s0, "x", bytes.zeros(0), bytes.zeros(8))
         Err(e) => test.assert_eq_str(e.message(), "tls key: exporter asked for while the schedule is at: nothing derived")
-        Ok(_) => test.fail("out of order")
+        Ok(_)  => test.fail("out of order")
     match tlskey.without_psk(s0)
         Err(_) => test.fail("first step")
         Ok(s1) =>
             match tlskey.without_psk(s1)
-                Err(e) => test.assert_eq_str(e.message(), "tls key: early secret asked for while the schedule is at: early secret")
-                Ok(_) => test.fail("twice")
+                Err(e) => test.assert_eq_str(e.message(),
+                    "tls key: early secret asked for while the schedule is at: early secret")
+                Ok(_)  => test.fail("twice")
             match tlskey.advance_to_handshake(s1, through_sh())
-                Err(e) => test.assert_eq_str(e.message(), "tls key: handshake traffic secrets asked for while the schedule is at: early secret")
-                Ok(_) => test.fail("out of order")
+                Err(e) => test.assert_eq_str(e.message(),
+                    "tls key: handshake traffic secrets asked for while the schedule is at: early secret")
+                Ok(_)  => test.fail("out of order")
             match tlskey.with_shared_secret(s1, bytes.zeros(32))
                 Err(_) => test.fail("in order")
                 Ok(s2) =>
                     match tlskey.advance_to_application(s2, through_sh())
-                        Err(e) => test.assert_eq_str(e.message(), "tls key: application secrets asked for while the schedule is at: handshake secret")
-                        Ok(_) => test.fail("out of order")
+                        Err(e) => test.assert_eq_str(e.message(),
+                            "tls key: application secrets asked for while the schedule is at: handshake secret")
+                        Ok(_)  => test.fail("out of order")
                     match tlskey.advance_to_handshake(s2, through_sh())
                         Err(_) => test.fail("in order")
                         Ok(s3) =>
                             match tlskey.traffic_secret_of(s3, TlsServerRole)
-                                Err(e) => test.assert_eq_str(e.message(), "tls key: application secrets asked for while the schedule is at: handshake traffic secrets")
-                                Ok(_) => test.fail("out of order")
+                                Err(e) => test.assert_eq_str(e.message(),
+                                    "tls key: application secrets asked for while the schedule is at: handshake traffic secrets")
+                                Ok(_)  => test.fail("out of order")
                             match tlskey.advance_to_handshake(s3, through_sh())
                                 Err(_) => test.assert(true)
-                                Ok(_) => test.fail("twice")
+                                Ok(_)  => test.fail("twice")
 
     test.case("a label or context that does not fit its length byte")
     let long_label = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), long_label, bytes.zeros(0), bytes.zeros(8))), "tls key: the label is 317 bytes, the most is 255")
-    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(256), bytes.zeros(8))), "tls key: the context is 256 bytes, the most is 255")
-    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(0), bytes.zeros(65536))), "tls key: the output buffer is 65536 bytes, it must be 65535")
+    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), long_label, bytes.zeros(0), bytes.zeros(8))),
+        "tls key: the label is 317 bytes, the most is 255")
+    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(256), bytes.zeros(8))),
+        "tls key: the context is 256 bytes, the most is 255")
+    test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(0), bytes.zeros(65536))),
+        "tls key: the output buffer is 65536 bytes, it must be 65535")
 
     test.case("hkdf-nv's refusals come through with its words")
     test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(0), bytes.zeros(0))),
@@ -368,7 +431,7 @@ fn test_refusals() [io]
         "tls key: hkdf: the pseudorandom key is 5 bytes, it must be at least 32")
     match tlskey.with_psk(tlskey.schedule(HkdfSha256), bytes.zeros(0))
         Err(_) => test.fail("an empty PSK is still input keying material")
-        Ok(_) => test.assert(true)
+        Ok(_)  => test.assert(true)
     test.assert_eq_str(hexof(tlskey.hkdf_expand_label(HkdfSha256, bytes.zeros(32), "x", bytes.zeros(0), bytes.zeros(8160 + 40000))),
         "tls key: hkdf: 48160 bytes of output asked for, at most 8160 can be produced")
 
@@ -379,17 +442,34 @@ fn test_refusals() [io]
         Ok(k1) => test.assert_eq(k1.sequence, 1)
     let last = TlsTrafficKeys { key: bytes.zeros(16), iv: bytes.zeros(12), sequence: 16777215 }
     match tlskey.next_sequence(last, TlsAes128GcmSha256)
-        Err(e) => test.assert_eq_str(e.message(), "tls key: the sequence number reached 16777216, the traffic secret must be updated")
-        Ok(_) => test.fail("limit")
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls key: the sequence number reached 16777216, the traffic secret must be updated")
+        Ok(_)  => test.fail("limit")
     match tlskey.traffic_keys(HkdfSha256, bytes.zeros(5), TlsAes128GcmSha256)
         Err(e) => test.assert_eq_str(e.message(), "tls key: hkdf: the pseudorandom key is 5 bytes, it must be at least 32")
-        Ok(_) => test.fail("short secret")
+        Ok(_)  => test.fail("short secret")
 
 @test
 fn test_stage_after_application() [io]
     test.case("the early secret cannot be taken again once the ladder is complete")
     match ladder_to_application()
         Err(e) => test.fail(e.message())
-        Ok(s) => match tlskey.without_psk(s)
-            Err(e) => test.assert_eq_str(e.message(), "tls key: early secret asked for while the schedule is at: application secrets")
-            Ok(_) => test.fail("complete")
+        Ok(s)  => match tlskey.without_psk(s)
+            Err(e) => test.assert_eq_str(e.message(),
+                "tls key: early secret asked for while the schedule is at: application secrets")
+            Ok(_)  => test.fail("complete")
+
+@test
+fn test_derive_secret_is_expand_label_over_the_transcript_hash() [io]
+    test.case("Derive-Secret is HKDF-Expand-Label with the transcript hash as context")
+    let secret = seeded_secret()
+    let hash = hexof(tlskey.transcript_hash(through_sh(), bytes.zeros(32)))
+    let direct = hexof(tlskey.hkdf_expand_label(HkdfSha256, secret, "c hs traffic", hx(hash), bytes.zeros(32)))
+    let derived = hexof(tlskey.derive_secret(HkdfSha256, secret, "c hs traffic", through_sh(), bytes.zeros(32)))
+    test.assert_eq_str(derived, direct)
+
+fn seeded_secret() -> Bytes
+    var b = bytes.zeros(32)
+    for i in 0..32
+        bytes.set_u8(b, i, i + 1)
+    b

@@ -47,17 +47,17 @@
 // server's signature cannot be replayed as a client's.  `verify_context`
 // takes the role for exactly that reason and there is no default.
 
+use std.bytes
+use std.list
+use hashing
+use tlssuite
+
 // Which side of the connection a value belongs to.
 //
 // It lives in this module rather than in `tlshs` because the first
 // thing that needs it is `verify_context`, and a signature that used
 // the wrong side's label is the reason that function takes a role at
 // all.
-use std.bytes
-use std.list
-use hashing
-use tlssuite
-
 pub enum TlsRole
     TlsClientRole
     TlsServerRole
@@ -271,55 +271,55 @@ pub enum TlsMsgFault
 // The message type byte for a kind.
 pub fn msg_kind_code(k: TlsMsgKind) -> Int []
     match k
-        TlsClientHelloKind => 1
-        TlsServerHelloKind => 2
-        TlsNewSessionTicketKind => 4
-        TlsEndOfEarlyDataKind => 5
+        TlsClientHelloKind         => 1
+        TlsServerHelloKind         => 2
+        TlsNewSessionTicketKind    => 4
+        TlsEndOfEarlyDataKind      => 5
         TlsEncryptedExtensionsKind => 8
-        TlsCertificateKind => 11
-        TlsCertificateRequestKind => 13
-        TlsCertificateVerifyKind => 15
-        TlsFinishedKind => 20
-        TlsKeyUpdateKind => 24
-        TlsUnknownMsgKind(code) => code
+        TlsCertificateKind         => 11
+        TlsCertificateRequestKind  => 13
+        TlsCertificateVerifyKind   => 15
+        TlsFinishedKind            => 20
+        TlsKeyUpdateKind           => 24
+        TlsUnknownMsgKind(code)    => code
 
 // The kind a message type byte names.
 pub fn msg_kind_of_code(code: Int) -> TlsMsgKind []
     match code
-        1 => TlsClientHelloKind
-        2 => TlsServerHelloKind
-        4 => TlsNewSessionTicketKind
-        5 => TlsEndOfEarlyDataKind
-        8 => TlsEncryptedExtensionsKind
+        1  => TlsClientHelloKind
+        2  => TlsServerHelloKind
+        4  => TlsNewSessionTicketKind
+        5  => TlsEndOfEarlyDataKind
+        8  => TlsEncryptedExtensionsKind
         11 => TlsCertificateKind
         13 => TlsCertificateRequestKind
         15 => TlsCertificateVerifyKind
         20 => TlsFinishedKind
         24 => TlsKeyUpdateKind
-        _ => TlsUnknownMsgKind(code)
+        _  => TlsUnknownMsgKind(code)
 
 // The registry code point for a group.
 pub fn group_code(g: TlsNamedGroup) -> Int []
     match g
-        TlsX25519Group => 0x001d
-        TlsSecp256r1Group => 0x0017
-        TlsSecp384r1Group => 0x0018
+        TlsX25519Group        => 0x001d
+        TlsSecp256r1Group     => 0x0017
+        TlsSecp384r1Group     => 0x0018
         TlsUnknownGroup(code) => code
 
 // The group a code point names.
 pub fn group_of_code(code: Int) -> TlsNamedGroup []
     match code
-        0x001d => TlsX25519Group
-        0x0017 => TlsSecp256r1Group
-        0x0018 => TlsSecp384r1Group
-        _ => TlsUnknownGroup(code)
+        0x1d => TlsX25519Group
+        0x17 => TlsSecp256r1Group
+        0x18 => TlsSecp384r1Group
+        _    => TlsUnknownGroup(code)
 
 // How many bytes a public key in this group occupies on the wire.
 pub fn group_key_bytes(g: TlsNamedGroup) -> Int []
     match g
-        TlsX25519Group => 32
-        TlsSecp256r1Group => 65
-        TlsSecp384r1Group => 97
+        TlsX25519Group     => 32
+        TlsSecp256r1Group  => 65
+        TlsSecp384r1Group  => 97
         TlsUnknownGroup(_) => 0
 
 // Whether this package can actually perform the key exchange.
@@ -330,9 +330,9 @@ pub fn group_key_bytes(g: TlsNamedGroup) -> Int []
 // suites it can seal with.
 pub fn group_is_available(g: TlsNamedGroup) -> Bool []
     match g
-        TlsX25519Group => true
-        TlsSecp256r1Group => true
-        TlsSecp384r1Group => false
+        TlsX25519Group     => true
+        TlsSecp256r1Group  => true
+        TlsSecp384r1Group  => false
         TlsUnknownGroup(_) => false
 
 // The groups a ClientHello offers when the caller says nothing.
@@ -342,28 +342,28 @@ pub fn default_groups() -> [TlsNamedGroup] []
 // The registry code point for a signature scheme.
 pub fn scheme_code(s: TlsSigScheme) -> Int []
     match s
-        TlsEcdsaP256Sha256 => 0x0403
-        TlsEcdsaP384Sha384 => 0x0503
-        TlsRsaPssRsaeSha256 => 0x0804
-        TlsRsaPssRsaeSha384 => 0x0805
-        TlsEd25519Sig => 0x0807
-        TlsRsaPkcs1Sha256 => 0x0401
-        TlsRsaPkcs1Sha384 => 0x0501
-        TlsRsaPkcs1Sha512 => 0x0601
+        TlsEcdsaP256Sha256        => 0x0403
+        TlsEcdsaP384Sha384        => 0x0503
+        TlsRsaPssRsaeSha256       => 0x0804
+        TlsRsaPssRsaeSha384       => 0x0805
+        TlsEd25519Sig             => 0x0807
+        TlsRsaPkcs1Sha256         => 0x0401
+        TlsRsaPkcs1Sha384         => 0x0501
+        TlsRsaPkcs1Sha512         => 0x0601
         TlsUnknownSigScheme(code) => code
 
 // The scheme a code point names.
 pub fn scheme_of_code(code: Int) -> TlsSigScheme []
     match code
-        0x0403 => TlsEcdsaP256Sha256
-        0x0503 => TlsEcdsaP384Sha384
-        0x0804 => TlsRsaPssRsaeSha256
-        0x0805 => TlsRsaPssRsaeSha384
-        0x0807 => TlsEd25519Sig
-        0x0401 => TlsRsaPkcs1Sha256
-        0x0501 => TlsRsaPkcs1Sha384
-        0x0601 => TlsRsaPkcs1Sha512
-        _ => TlsUnknownSigScheme(code)
+        0x403 => TlsEcdsaP256Sha256
+        0x503 => TlsEcdsaP384Sha384
+        0x804 => TlsRsaPssRsaeSha256
+        0x805 => TlsRsaPssRsaeSha384
+        0x807 => TlsEd25519Sig
+        0x401 => TlsRsaPkcs1Sha256
+        0x501 => TlsRsaPkcs1Sha384
+        0x601 => TlsRsaPkcs1Sha512
+        _     => TlsUnknownSigScheme(code)
 
 // The schemes a ClientHello advertises when the caller says nothing.
 //
@@ -377,20 +377,20 @@ pub fn default_schemes() -> [TlsSigScheme] []
 // The registry code point for an extension kind.
 pub fn ext_kind_code(k: TlsExtKind) -> Int []
     match k
-        TlsServerNameExt => 0
-        TlsSupportedGroupsExt => 10
+        TlsServerNameExt          => 0
+        TlsSupportedGroupsExt     => 10
         TlsSignatureAlgorithmsExt => 13
-        TlsAlpnExt => 16
-        TlsPreSharedKeyExt => 41
-        TlsSupportedVersionsExt => 43
+        TlsAlpnExt                => 16
+        TlsPreSharedKeyExt        => 41
+        TlsSupportedVersionsExt   => 43
         TlsPskKeyExchangeModesExt => 45
-        TlsKeyShareExt => 51
-        TlsUnknownExt(code) => code
+        TlsKeyShareExt            => 51
+        TlsUnknownExt(code)       => code
 
 // The extension kind a code point names.
 pub fn ext_kind_of_code(code: Int) -> TlsExtKind []
     match code
-        0 => TlsServerNameExt
+        0  => TlsServerNameExt
         10 => TlsSupportedGroupsExt
         13 => TlsSignatureAlgorithmsExt
         16 => TlsAlpnExt
@@ -398,7 +398,7 @@ pub fn ext_kind_of_code(code: Int) -> TlsExtKind []
         43 => TlsSupportedVersionsExt
         45 => TlsPskKeyExchangeModesExt
         51 => TlsKeyShareExt
-        _ => TlsUnknownExt(code)
+        _  => TlsUnknownExt(code)
 
 // The first extension of a kind, or `None`.
 //
@@ -431,12 +431,12 @@ pub fn embedded_limits() -> TlsMsgLimits []
 fn rd_u8(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
     match bytes.byte_at(b, at)
         Some(v) => Ok(v)
-        None => Err(TlsMsgTruncated(at))
+        None    => Err(TlsMsgTruncated(at))
 
 fn rd_u16(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
     match bytes.u16_be_at(b, at)
         Some(v) => Ok(v)
-        None => Err(TlsMsgTruncated(at))
+        None    => Err(TlsMsgTruncated(at))
 
 fn rd_u24(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
     let hi = rd_u8(b, at)!
@@ -446,7 +446,7 @@ fn rd_u24(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
 fn rd_u32(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
     match bytes.u32_be_at(b, at)
         Some(v) => Ok(v)
-        None => Err(TlsMsgTruncated(at))
+        None    => Err(TlsMsgTruncated(at))
 
 // `n` bytes at `at`.
 fn rd_bytes(b: Bytes, at: Int, n: Int) -> Result<Bytes, TlsMsgFault>
@@ -660,13 +660,17 @@ pub fn lift_client_hello(random: Bytes, session_id: Bytes, suites: [TlsCipherSui
     var shares: [TlsKeyShareEntry] = []
     var protocols: [Str] = []
     for e in extensions
-        match e.kind
-            TlsServerNameExt => host = host_of(e.body)!
-            TlsSupportedGroupsExt => groups = groups_of(e.body)!
-            TlsSignatureAlgorithmsExt => schemes = schemes_of(e.body)!
-            TlsAlpnExt => protocols = protocols_of(e.body, limits)!
-            TlsKeyShareExt => shares = shares_of(e.body, limits)!
-            _ => host = host
+        let code = ext_kind_code(e.kind)
+        if code == 0
+            host = host_of(e.body)!
+        elif code == 10
+            groups = groups_of(e.body)!
+        elif code == 13
+            schemes = schemes_of(e.body)!
+        elif code == 16
+            protocols = protocols_of(e.body, limits)!
+        elif code == 51
+            shares = shares_of(e.body, limits)!
     Ok(TlsClientHello { random: random, legacy_session_id: session_id, suites: suites,
                         server_name: host, groups: groups, schemes: schemes,
                         key_shares: shares, alpn: protocols, extensions: extensions })
@@ -681,21 +685,19 @@ pub fn lift_server_hello(random: Bytes, session_id_echo: Bytes, suite: TlsCipher
     var group: ?TlsNamedGroup = None
     var psk: ?Int = None
     for e in extensions
-        match e.kind
-            TlsKeyShareExt =>
-                if retry
-                    let code = rd_u16(e.body, 0)!
-                    rd_end(e.body, 2)!
-                    group = Some(group_of_code(code))
-                else
-                    let (entry, end) = rd_share(e.body, 0)!
-                    rd_end(e.body, end)!
-                    share = Some(entry)
-            TlsPreSharedKeyExt =>
-                let idx = rd_u16(e.body, 0)!
-                rd_end(e.body, 2)!
-                psk = Some(idx)
-            _ => psk = psk
+        let code = ext_kind_code(e.kind)
+        if code == 51 and retry
+            let g = rd_u16(e.body, 0)!
+            rd_end(e.body, 2)!
+            group = Some(group_of_code(g))
+        elif code == 51
+            let (entry, end) = rd_share(e.body, 0)!
+            rd_end(e.body, end)!
+            share = Some(entry)
+        elif code == 41
+            let idx = rd_u16(e.body, 0)!
+            rd_end(e.body, 2)!
+            psk = Some(idx)
     Ok(TlsServerHello { random: random, legacy_session_id_echo: session_id_echo, suite: suite,
                         key_share: share, retry_group: group, selected_psk: psk,
                         extensions: extensions })
@@ -812,7 +814,8 @@ pub fn parse_ticket(body: Bytes, limits: TlsMsgLimits) -> Result<TlsTicket, TlsM
         Some(e) =>
             early = rd_u32(e.body, 0)!
             rd_end(e.body, 4)!
-        None => early = 0
+        None    =>
+            early = 0
     Ok(TlsTicket { lifetime: lifetime, age_add: age_add, nonce: nonce, ticket: ticket,
                    max_early_data: early })
 
@@ -884,7 +887,7 @@ pub fn write_finished(verify_data: Bytes) -> Result<Bytes, TlsMsgFault> []
 
 // Write a KeyUpdate message.
 pub fn write_key_update(request_reply: Bool) -> Result<Bytes, TlsMsgFault> []
-    with_header(TlsKeyUpdateKind, bytes.u8(if request_reply then 1 else 0))
+    with_header(TlsKeyUpdateKind, bytes.u8((if request_reply then 1 else 0)))
 
 // Whether this ServerHello is a HelloRetryRequest.
 //
@@ -907,7 +910,7 @@ pub fn hello_retry_random() -> Bytes []
 // number a caller might act on.
 pub fn selected_version(sh: TlsServerHello) -> Result<Int, TlsMsgFault> []
     match extension_by_kind(sh.extensions, TlsSupportedVersionsExt)
-        None => Err(TlsMsgExtensionMissing(TlsSupportedVersionsExt))
+        None    => Err(TlsMsgExtensionMissing(TlsSupportedVersionsExt))
         Some(e) =>
             let v = rd_u16(e.body, 0)!
             rd_end(e.body, 2)!
@@ -919,10 +922,10 @@ pub fn selected_version(sh: TlsServerHello) -> Result<Int, TlsMsgFault> []
 // Whether a ClientHello offers TLS 1.3 in its `supported_versions`.
 pub fn offers_tls13(ch: TlsClientHello) -> Bool []
     match extension_by_kind(ch.extensions, TlsSupportedVersionsExt)
-        None => false
+        None    => false
         Some(e) =>
             match rd_vec8(e.body, 0)
-                Err(_) => false
+                Err(_)              => false
                 Ok((list_bytes, _)) =>
                     var found = false
                     var at = 0
@@ -1054,25 +1057,25 @@ pub fn supported_versions_extension(role: TlsRole) -> Result<TlsExtension, TlsMs
 impl Error for TlsMsgFault
     fn message(self) -> Str
         match self
-            TlsMsgTruncated(at) =>
+            TlsMsgTruncated(at)                      =>
                 "tls message: ends early, at offset ${at}"
             TlsMsgBadLength(at, declared, available) =>
                 "tls message: at offset ${at} a length of ${declared} was declared and ${available} bytes remain"
-            TlsMsgOverLong(length, limit) =>
+            TlsMsgOverLong(length, limit)            =>
                 "tls message: ${length} bytes is over the ${limit}-byte limit"
-            TlsMsgTooMany(what, count, limit) =>
+            TlsMsgTooMany(what, count, limit)        =>
                 "tls message: ${count} ${what} is over the limit of ${limit}"
-            TlsMsgDuplicateExtension(kind) =>
+            TlsMsgDuplicateExtension(kind)           =>
                 "tls message: extension ${ext_kind_code(kind)} appears twice"
-            TlsMsgExtensionNotAllowed(kind) =>
+            TlsMsgExtensionNotAllowed(kind)          =>
                 "tls message: extension ${ext_kind_code(kind)} is not allowed in this message"
-            TlsMsgExtensionMissing(kind) =>
+            TlsMsgExtensionMissing(kind)             =>
                 "tls message: extension ${ext_kind_code(kind)} is missing"
-            TlsMsgUnsupportedVersion(version) =>
+            TlsMsgUnsupportedVersion(version)        =>
                 "tls message: version ${version} is not TLS 1.3"
-            TlsMsgUnexpected(saw) =>
+            TlsMsgUnexpected(saw)                    =>
                 "tls message: type ${msg_kind_code(saw)} where another was required"
-            TlsMsgTrailing(at, extra) =>
+            TlsMsgTrailing(at, extra)                =>
                 "tls message: ${extra} trailing byte(s) at offset ${at}"
-            TlsMsgBadValue(what, value) =>
+            TlsMsgBadValue(what, value)              =>
                 "tls message: ${what} has the value ${value}, which is not allowed"

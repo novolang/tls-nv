@@ -245,30 +245,30 @@ fn parse_one(cert: Bytes, index: Int, limits: TlsCertLimits) -> Result<X509Cert,
     if bytes.len(cert) > limits.max_certificate_bytes
         return Err(TlsCertMalformed(index, 0))
     match x509cert.parse(cert, asn_limits())
-        Ok(c) => Ok(c)
+        Ok(c)  => Ok(c)
         Err(e) => Err(from_x509(e, index))
 
 // The refusal of an x509-nv error, in this package's words.
 fn from_x509(e: X509Error, index: Int) -> TlsVerifyFault
     match e
-        X509CertExpired(_, not_after) => TlsCertExpired(not_after)
-        X509CertNotYetValid(_, not_before) => TlsCertNotYetValid(not_before)
+        X509CertExpired(_, not_after)        => TlsCertExpired(not_after)
+        X509CertNotYetValid(_, not_before)   => TlsCertNotYetValid(not_before)
         X509UnknownCriticalExtension(_, oid) => TlsCertUnknownCriticalExtension(oid)
-        X509IssuerNotFound(_, _) => TlsCertNoTrustAnchor
-        X509EmptyTrustSet => TlsCertNoTrustAnchor
-        X509NotACertificateAuthority(i) => TlsCertNotACa(i)
-        X509KeyCertSignNotPermitted(i) => TlsCertNotACa(i)
-        X509PathLenExceeded(i, limit) => TlsCertPathLenExceeded(i, limit)
-        X509ChainTooLong(length, limit) => TlsCertChainTooLong(length, limit)
-        X509NameConstraintViolated(_, name) => TlsCertNameMismatch(name)
-        X509AlgorithmMismatch(i) => TlsCertAlgorithmMismatch(i)
-        X509SignatureInvalid(i) => TlsCertBadSignature(i)
-        X509KeyPurposeNotPermitted(i, _) => TlsCertUsageForbidden(i)
-        X509MissingField(at, _) => TlsCertMalformed(index, at)
-        X509BadVersion(at, _) => TlsCertMalformed(index, at)
-        X509BadExtensionValue(at, _) => TlsCertMalformed(index, at)
-        X509ImpossibleField(at, _, _) => TlsCertMalformed(index, at)
-        _ => TlsCertMalformed(index, 0)
+        X509IssuerNotFound(_, _)             => TlsCertNoTrustAnchor
+        X509EmptyTrustSet                    => TlsCertNoTrustAnchor
+        X509NotACertificateAuthority(i)      => TlsCertNotACa(i)
+        X509KeyCertSignNotPermitted(i)       => TlsCertNotACa(i)
+        X509PathLenExceeded(i, limit)        => TlsCertPathLenExceeded(i, limit)
+        X509ChainTooLong(length, limit)      => TlsCertChainTooLong(length, limit)
+        X509NameConstraintViolated(_, name)  => TlsCertNameMismatch(name)
+        X509AlgorithmMismatch(i)             => TlsCertAlgorithmMismatch(i)
+        X509SignatureInvalid(i)              => TlsCertBadSignature(i)
+        X509KeyPurposeNotPermitted(i, _)     => TlsCertUsageForbidden(i)
+        X509MissingField(at, _)              => TlsCertMalformed(index, at)
+        X509BadVersion(at, _)                => TlsCertMalformed(index, at)
+        X509BadExtensionValue(at, _)         => TlsCertMalformed(index, at)
+        X509ImpossibleField(at, _, _)        => TlsCertMalformed(index, at)
+        _                                    => TlsCertMalformed(index, 0)
 
 // Whether any dNSName in the certificate matches the host.
 //
@@ -323,9 +323,9 @@ pub fn dns_names_of(cert: Bytes, limits: TlsCertLimits) -> Result<[Str], TlsVeri
 
 fn names_of(c: X509Cert, limits: TlsCertLimits) -> Result<[Str], TlsVerifyFault>
     match x509ext.subject_alt_name(c.extensions, asn_limits())
-        Err(e) => Err(from_x509(e, 0))
+        Err(e)    => Err(from_x509(e, 0))
         Ok(found) => match found
-            None => Ok([])
+            None          => Ok([])
             Some(general) =>
                 let dns = x509ext.dns_names(general)
                 if list.len(dns) > limits.max_names
@@ -343,16 +343,16 @@ pub fn valid_at(cert: Bytes, at: CivilDateTime,
 pub fn is_ca(cert: Bytes, limits: TlsCertLimits) -> Result<Bool, TlsVerifyFault> []
     let c = parse_one(cert, 0, limits)!
     match x509ext.is_ca(c.extensions, asn_limits())
-        Ok(v) => Ok(v)
+        Ok(v)  => Ok(v)
         Err(e) => Err(from_x509(e, 0))
 
 // The `pathLenConstraint`, or `None` when there is none.
 pub fn path_len_of(cert: Bytes, limits: TlsCertLimits) -> Result<?Int, TlsVerifyFault> []
     let c = parse_one(cert, 0, limits)!
     match x509ext.basic_constraints(c.extensions, asn_limits())
-        Err(e) => Err(from_x509(e, 0))
+        Err(e)    => Err(from_x509(e, 0))
         Ok(found) => match found
-            None => Ok(None)
+            None    => Ok(None)
             Some(b) =>
                 if b.path_len < 0
                     Ok(None)
@@ -382,15 +382,19 @@ fn allows_purpose(c: X509Cert, purpose: AsnOid) -> Result<Bool, TlsVerifyFault>
         Ok(ku) =>
             var signs = true
             match ku
-                Some(u) => signs = x509ext.key_usage_bit(u, 0)
-                None => signs = true
+                Some(u) =>
+                    signs = x509ext.key_usage_bit(u, 0)
+                None    =>
+                    signs = true
             match x509ext.extended_key_usage(c.extensions, lim)
-                Err(e) => Err(from_x509(e, 0))
+                Err(e)  => Err(from_x509(e, 0))
                 Ok(eku) =>
                     var named = true
                     match eku
-                        Some(purposes) => named = x509ext.has_key_purpose(purposes, purpose) or x509ext.has_key_purpose(purposes, x509ext.oid_any_extended_key_usage())
-                        None => named = true
+                        Some(purposes) =>
+                            named = x509ext.has_key_purpose(purposes, purpose) or x509ext.has_key_purpose(purposes, x509ext.oid_any_extended_key_usage())
+                        None           =>
+                            named = true
                     Ok(signs and named)
 
 // The exact bytes a certificate's signature is over: its
@@ -437,7 +441,7 @@ fn scheme_of_algorithm(o: AsnOid) -> Result<TlsSigScheme, TlsVerifyFault>
 pub fn signature_of(cert: Bytes, limits: TlsCertLimits) -> Result<Bytes, TlsVerifyFault> []
     let c = parse_one(cert, 0, limits)!
     match x509cert.signature_bytes(c)
-        Ok(b) => Ok(b)
+        Ok(b)  => Ok(b)
         // cov: skip — a certificate that parsed has a well-formed signature BIT STRING
         Err(e) => Err(from_x509(e, 0))
 
@@ -452,19 +456,20 @@ fn spki_der(src: Bytes, c: X509Cert) -> Result<Bytes, TlsVerifyFault>
     let lim = asn_limits()
     match asn1univ.sequence_at(src, c.tbs.off, lim)
         // cov: skip — the tbsCertificate was read as a sequence when the certificate parsed
-        Err(_) => Err(TlsCertMalformed(0, c.tbs.off))
+        Err(_)    => Err(TlsCertMalformed(0, c.tbs.off))
         Ok(parts) =>
             var i = 0
             match asn1read.peek_tag_at(src, parts[0].off, lim)
-                Ok(t) =>
+                Ok(t)  =>
                     if t.class == AsnContext
                         i = 1
-                // cov: skip — the first field of a parsed tbsCertificate has a readable tag
-                Err(_) => i = 0
+                Err(_) =>
+                    // cov: skip — the first field of a parsed tbsCertificate has a readable tag
+                    i = 0
             match asn1read.value_span_at(src, parts[i + 5].off, lim)
                 Ok(span) => Ok(bytes.slice(src, span.off, span.off + span.len))
                 // cov: skip — the key field of a parsed tbsCertificate is a readable value
-                Err(_) => Err(TlsCertMalformed(0, parts[i + 5].off))
+                Err(_)   => Err(TlsCertMalformed(0, parts[i + 5].off))
 
 // Whether one certificate's issuer name equals another's subject name,
 // compared over the ENCODED names rather than over rendered text.
@@ -516,24 +521,26 @@ pub fn verify_chain<V: TlsSigCheck[e]>(chain: [Bytes], host: Str, at: CivilDateT
         if bytes.len(chain[i]) > limits.max_certificate_bytes
             return Err(TlsCertMalformed(i, 0))
         match x509cert.parse_at(src, off, asn_limits())
-            Ok(c) => list.push(certs, c)
-            Err(x) => return Err(from_x509(x, i))
+            Ok(c)  => list.push(certs, c)
+            Err(x) =>
+                return Err(from_x509(x, i))
         off = off + bytes.len(chain[i])
     var anchors: [X509Anchor] = []
     for der in roots.anchors
-        match x509path.anchor(der, asn_limits())
-            Ok(a) => list.push(anchors, a)
-            Err(_) => anchors = anchors
+        if let Some(a) = parse_anchor(der)
+            list.push(anchors, a)
     let trust = x509path.trust_set(anchors)
     let leaf = certs[0]
     let built = match x509path.build_chain(src, leaf, certs[1:], trust)
-        Ok(b) => b
-        Err(x) => return Err(from_x509(x, 0))
+        Ok(b)  => b
+        Err(x) =>
+            return Err(from_x509(x, 0))
     let policy = x509path.allowing_unchecked_signatures(
         x509path.with_max_chain_length(x509path.strict(), limits.max_chain_len))
     let vpath = match x509path.validate(src, built, trust, x509verify.no_verifier(), at, policy)
-        Ok(p) => p
-        Err(x) => return Err(from_x509(x, 0))
+        Ok(p)  => p
+        Err(x) =>
+            return Err(from_x509(x, 0))
     if not allows_purpose(leaf, x509ext.oid_kp_server_auth())!
         return Err(TlsCertUsageForbidden(0))
     let matched = matching_name(leaf, host, limits)!
@@ -552,12 +559,21 @@ pub fn verify_chain<V: TlsSigCheck[e]>(chain: [Bytes], host: Str, at: CivilDateT
         let key = spki_der(key_src, key_cert)!
         let message = x509cert.tbs_bytes(src, c)
         let signature = match x509cert.signature_bytes(c)
-            Ok(b) => b
+            Ok(b)  => b
             // cov: skip — a certificate that parsed has a well-formed signature BIT STRING
-            Err(x) => return Err(from_x509(x, i))
+            Err(x) =>
+                return Err(from_x509(x, i))
         if not checker.tls_check(scheme, key, message, signature)
             return Err(TlsCertBadSignature(i))
-    Ok(TlsVerified { leaf_spki: spki_der(src, leaf)!, matched_name: matched, path_len: vpath.length + 1 })
+    Ok(TlsVerified { leaf_spki: spki_der(src, leaf)!,
+        matched_name: matched,
+        path_len: vpath.length + 1 })
+
+// A trust anchor from DER, or nothing when the bytes are not a certificate.
+fn parse_anchor(der: Bytes) -> ?X509Anchor
+    match x509path.anchor(der, asn_limits())
+        Ok(a)  => Some(a)
+        Err(_) => None
 
 // The first dNSName of the leaf that matches the host.
 fn matching_name(leaf: X509Cert, host: Str, limits: TlsCertLimits) -> Result<Str, TlsVerifyFault>
@@ -611,64 +627,71 @@ pub fn native_checker() -> TlsFnSigCheck []
 
 fn native_supports(scheme: TlsSigScheme) -> Bool
     match scheme
-        TlsEcdsaP256Sha256 => true
+        TlsEcdsaP256Sha256  => true
         TlsRsaPssRsaeSha256 => true
         TlsRsaPssRsaeSha384 => true
-        TlsRsaPkcs1Sha256 => true
-        TlsRsaPkcs1Sha384 => true
-        _ => false
+        TlsRsaPkcs1Sha256   => true
+        TlsRsaPkcs1Sha384   => true
+        _                   => false
 
 fn native_check(scheme: TlsSigScheme, spki: Bytes, message: Bytes, signature: Bytes) -> Bool
     match asn1pkix.parse_spki(spki, asn_limits())
-        Err(_) => false
+        Err(_)  => false
         Ok(key) =>
             match scheme
-                TlsEcdsaP256Sha256 => check_ecdsa_p256(key, message, signature)
+                TlsEcdsaP256Sha256  => check_ecdsa_p256(key, message, signature)
                 TlsRsaPssRsaeSha256 => check_rsa(key, scheme, message, signature)
                 TlsRsaPssRsaeSha384 => check_rsa(key, scheme, message, signature)
-                TlsRsaPkcs1Sha256 => check_rsa(key, scheme, message, signature)
-                TlsRsaPkcs1Sha384 => check_rsa(key, scheme, message, signature)
-                _ => false
+                TlsRsaPkcs1Sha256   => check_rsa(key, scheme, message, signature)
+                TlsRsaPkcs1Sha384   => check_rsa(key, scheme, message, signature)
+                _                   => false
 
 fn check_ecdsa_p256(key: AsnSubjectPublicKeyInfo, message: Bytes, signature: Bytes) -> Bool
     let point = key.public_key.data
     if bytes.len(point) != 65 or (bytes.byte_at(point, 0) ?? 0) != 4
         return false
     let rs = match asn1pkix.ecdsa_signature_rs(signature, 32, asn_limits())
-        Ok(v) => v
-        Err(_) => return false
+        Ok(v)  => v
+        Err(_) =>
+            return false
     let pub_key = match p256.public_key_from_bytes(bytes.to_byte_list(bytes.slice(point, 1, 33)),
                                                    bytes.to_byte_list(bytes.slice(point, 33, 65)))
-        Ok(k) => k
+        Ok(k)  => k
         // cov: skip — x and y are 32 bytes each, the only length public_key_from_bytes accepts
-        Err(_) => return false
+        Err(_) =>
+            return false
     let digest = bytes.to_byte_list(hashing.sha256(message))
     match p256.ecdsa_verify(pub_key, digest, bytes.to_byte_list(rs.r + rs.s))
         Ok(ok) => ok
         Err(_) => false
 
-fn check_rsa(key: AsnSubjectPublicKeyInfo, scheme: TlsSigScheme, message: Bytes, signature: Bytes) -> Bool
+fn check_rsa(key: AsnSubjectPublicKeyInfo, scheme: TlsSigScheme, message: Bytes,
+             signature: Bytes) -> Bool
     let lim = asn_limits()
     let der = key.public_key.data
     let parts = match asn1univ.sequence_at(der, 0, lim)
-        Ok(p) => p
-        Err(_) => return false
+        Ok(p)  => p
+        Err(_) =>
+            return false
     if list.len(parts) != 2
         return false
     let modulus = match asn1univ.integer_bytes_at(der, parts[0].off, lim)
-        Ok(b) => strip_zero(b)
-        Err(_) => return false
+        Ok(b)  => strip_zero(b)
+        Err(_) =>
+            return false
     let exponent = match asn1univ.integer_bytes_at(der, parts[1].off, lim)
-        Ok(b) => strip_zero(b)
-        Err(_) => return false
+        Ok(b)  => strip_zero(b)
+        Err(_) =>
+            return false
     let rsa_key = match rsa.public_key_from_bytes(modulus, exponent)
-        Ok(k) => k
-        Err(_) => return false
+        Ok(k)  => k
+        Err(_) =>
+            return false
     match scheme
         TlsRsaPssRsaeSha256 => rsa.verify_pss(rsa_key, Sha256, message, signature, 32)
         TlsRsaPssRsaeSha384 => rsa.verify_pss(rsa_key, Sha384, message, signature, 48)
-        TlsRsaPkcs1Sha256 => rsa.verify_pkcs1(rsa_key, Sha256, message, signature)
-        _ => rsa.verify_pkcs1(rsa_key, Sha384, message, signature)
+        TlsRsaPkcs1Sha256   => rsa.verify_pkcs1(rsa_key, Sha256, message, signature)
+        _                   => rsa.verify_pkcs1(rsa_key, Sha384, message, signature)
 
 // An INTEGER's content with the sign-padding zero removed.
 fn strip_zero(b: Bytes) -> Bytes
@@ -693,31 +716,31 @@ fn strip_zero(b: Bytes) -> Bytes
 impl Error for TlsVerifyFault
     fn message(self) -> Str
         match self
-            TlsCertExpired(not_after) =>
+            TlsCertExpired(not_after)              =>
                 "tls certificate: expired, it was valid until ${not_after}"
-            TlsCertNotYetValid(not_before) =>
+            TlsCertNotYetValid(not_before)         =>
                 "tls certificate: not yet valid, it is valid from ${not_before}"
-            TlsCertNameMismatch(wanted) =>
+            TlsCertNameMismatch(wanted)            =>
                 "tls certificate: no name in it matches ${wanted}"
-            TlsCertChainTooLong(length, limit) =>
+            TlsCertChainTooLong(length, limit)     =>
                 "tls certificate: the chain has ${length} certificates, the limit is ${limit}"
-            TlsCertNoTrustAnchor =>
+            TlsCertNoTrustAnchor                   =>
                 "tls certificate: the chain does not end at a trusted root"
-            TlsCertBadSignature(index) =>
+            TlsCertBadSignature(index)             =>
                 "tls certificate: the signature of certificate ${index} does not verify"
-            TlsCertNotACa(index) =>
+            TlsCertNotACa(index)                   =>
                 "tls certificate: certificate ${index} signs another but is not a CA"
             TlsCertPathLenExceeded(index, allowed) =>
                 "tls certificate: certificate ${index} allows a path of at most ${allowed} below it"
-            TlsCertUnknownCriticalExtension(oid) =>
+            TlsCertUnknownCriticalExtension(oid)   =>
                 "tls certificate: a critical extension ${oid} is not understood"
-            TlsCertUsageForbidden(index) =>
+            TlsCertUsageForbidden(index)           =>
                 "tls certificate: certificate ${index} does not allow server authentication"
-            TlsCertMalformed(index, offset) =>
+            TlsCertMalformed(index, offset)        =>
                 "tls certificate: certificate ${index} is malformed at offset ${offset}"
-            TlsCertSchemeUnsupported(scheme) =>
+            TlsCertSchemeUnsupported(scheme)       =>
                 "tls certificate: signature scheme ${tlsmsg.scheme_code(scheme)} cannot be checked"
-            TlsCertAlgorithmMismatch(index) =>
+            TlsCertAlgorithmMismatch(index)        =>
                 "tls certificate: the two signature algorithms of certificate ${index} disagree"
 
 // A checker made of two named functions, costing nothing.

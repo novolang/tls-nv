@@ -15,7 +15,6 @@ use tlsmsg
 use tlscert
 use tlskey
 use tlssuite
-use tlsrec
 
 fn hx(s: Str) -> Bytes
     bytes.from_hex(s) ?? bytes.zeros(0)
@@ -75,14 +74,14 @@ fn app_payload() -> Bytes
     hx("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031")
 
 fn ee_group_ext() -> TlsExtension
-    TlsExtension { kind: TlsSupportedGroupsExt, body: hx("0012001d00170018001901000101010201030104") }
+    TlsExtension { kind: TlsSupportedGroupsExt,
+        body: hx("0012001d00170018001901000101010201030104") }
 
 fn ee_rsl_ext() -> TlsExtension
     TlsExtension { kind: TlsUnknownExt(28), body: hx("4001") }
 
 fn ee_sni_ext() -> TlsExtension
     TlsExtension { kind: TlsServerNameExt, body: bytes.zeros(0) }
-
 
 fn x25519(public: Bytes) -> TlsKeyShareEntry
     TlsKeyShareEntry { group: TlsX25519Group, key_exchange: public }
@@ -94,14 +93,14 @@ fn expect_send(step: Result<TlsStep, TlsHsFault>, want: Str) -> TlsSession
             tlshs.client(tlshs.client_config("", tlscert.empty_root_store()), bytes.zeros(32), [])
         Ok(st) =>
             match st.action
-                TlsSendBytes(n) => test.assert_eq_str("send ${n}", want)
-                TlsWantMoreBytes(n) => test.assert_eq_str("want ${n}", want)
-                TlsHandshakeDone => test.assert_eq_str("done", want)
-                TlsPeerClosed => test.assert_eq_str("closed", want)
-                TlsDeliverPlaintext(n) => test.assert_eq_str("plaintext ${n}", want)
-                TlsCheckCertificate(n) => test.assert_eq_str("certificate ${n}", want)
-                TlsCheckSignature(_) => test.assert_eq_str("signature check", want)
-                TlsSignTranscript(_) => test.assert_eq_str("sign", want)
+                TlsSendBytes(n)          => test.assert_eq_str("send ${n}", want)
+                TlsWantMoreBytes(n)      => test.assert_eq_str("want ${n}", want)
+                TlsHandshakeDone         => test.assert_eq_str("done", want)
+                TlsPeerClosed            => test.assert_eq_str("closed", want)
+                TlsDeliverPlaintext(n)   => test.assert_eq_str("plaintext ${n}", want)
+                TlsCheckCertificate(n)   => test.assert_eq_str("certificate ${n}", want)
+                TlsCheckSignature(_)     => test.assert_eq_str("signature check", want)
+                TlsSignTranscript(_)     => test.assert_eq_str("sign", want)
                 TlsPerformKeyExchange(g) => test.assert_eq_str("key exchange ${tlsmsg.group_code(g)}", want)
             st.session
 
@@ -125,7 +124,9 @@ fn rfc_client() -> TlsSession
 @test
 fn test_client_against_rfc8448() [io]
     test.case("a client's first flight is a ClientHello record")
-    let first = tlshs.client(tlshs.client_config("server", tlscert.empty_root_store()), client_random(), [x25519(client_pub())])
+    let first = tlshs.client(tlshs.client_config("server", tlscert.empty_root_store()),
+        client_random(),
+        [x25519(client_pub())])
     let s0 = expect_send(tlshs.begin(first), "send 148")
     test.assert(bytes.len(s0.outgoing) > 100)
     test.assert(tlshs.state_of(s0) == TlsWaitServerHello)
@@ -135,7 +136,7 @@ fn test_client_against_rfc8448() [io]
     s = expect_send(tlshs.feed(s, rec_sh() + rec_flight()), "key exchange 29")
     match tlshs.pending_key_exchange(s)
         Some(e) => test.assert_eq_str(bytes.to_hex(e.key_exchange), bytes.to_hex(server_pub()))
-        None => test.fail("the server's share")
+        None    => test.fail("the server's share")
 
     test.case("the shared secret lets the recorded flight through, up to the certificate")
     s = expect_send(tlshs.supply_shared_secret(s, shared()), "certificate 1")
@@ -148,7 +149,7 @@ fn test_client_against_rfc8448() [io]
         Some(c) =>
             test.assert_eq(tlsmsg.scheme_code(c.scheme), 0x0804)
             test.assert_eq_str(bytes.to_hex(c.signature), bytes.to_hex(cv_sig()))
-        None => test.fail("the signature to check")
+        None    => test.fail("the signature to check")
 
     test.case("and the recorded server Finished is accepted, giving the recorded client Finished")
     s = expect_send(tlshs.supply_signature_verdict(s, None), "send 58")
@@ -196,14 +197,14 @@ fn test_server_against_rfc8448() [io]
     let s2 = expect_send(tlshs.feed(s1, rec_ch()), "key exchange 29")
     match tlshs.pending_key_exchange(s2)
         Some(e) => test.assert_eq_str(bytes.to_hex(e.key_exchange), bytes.to_hex(client_pub()))
-        None => test.fail("the client's share")
+        None    => test.fail("the client's share")
 
     test.case("the shared secret leads to the signing request over the transcript")
     let s3 = expect_send(tlshs.supply_shared_secret(s2, shared()), "sign")
     match tlshs.pending_signature_input(s3)
         Some(input) =>
             test.assert_eq(bytes.len(input), 64 + 33 + 1 + 32)
-        None => test.fail("the signature input")
+        None        => test.fail("the signature input")
 
     test.case("the recorded signature gives the recorded ServerHello and flight, byte for byte")
     let s4 = expect_send(tlshs.supply_signature(s3, cv_sig()), "send 774")
@@ -265,30 +266,34 @@ fn settle(sess: TlsSession, incoming: Bytes) -> (Bytes, Str)
             Ok(st) =>
                 chunk = bytes.zeros(0)
                 match st.action
-                    TlsSendBytes(_) =>
+                    TlsSendBytes(_)          =>
                         let (_, b) = tlshs.take_outgoing(sess)
                         out = out + b
                     TlsPerformKeyExchange(_) =>
                         fault = refusal(tlshs.supply_shared_secret(sess, seeded(32, 99)))
                         go = fault == ""
-                    TlsCheckCertificate(_) =>
+                    TlsCheckCertificate(_)   =>
                         fault = refusal(tlshs.supply_certificate_verdict(sess, None))
                         go = fault == ""
-                    TlsCheckSignature(_) =>
+                    TlsCheckSignature(_)     =>
                         fault = refusal(tlshs.supply_signature_verdict(sess, None))
                         go = fault == ""
-                    TlsSignTranscript(_) =>
+                    TlsSignTranscript(_)     =>
                         fault = refusal(tlshs.supply_signature(sess, seeded(70, 5)))
                         go = fault == ""
-                    TlsHandshakeDone => go = go
-                    TlsWantMoreBytes(_) => go = false
-                    TlsDeliverPlaintext(_) => go = false
-                    TlsPeerClosed => go = false
+                    TlsHandshakeDone         =>
+                        go = true
+                    TlsWantMoreBytes(_)      =>
+                        go = false
+                    TlsDeliverPlaintext(_)   =>
+                        go = false
+                    TlsPeerClosed            =>
+                        go = false
     (out, fault)
 
 fn refusal(r: Result<TlsStep, TlsHsFault>) -> Str
     match r
-        Ok(_) => ""
+        Ok(_)  => ""
         Err(e) => e.message()
 
 fn connect(c: TlsSession, s: TlsSession) -> Str
@@ -314,8 +319,8 @@ fn connect(c: TlsSession, s: TlsSession) -> Str
             to_client = bytes.clone(from_s)
     fault
 
-
-fn chat_pair(suites: [TlsCipherSuite], client_groups: [TlsNamedGroup], server_groups: [TlsNamedGroup]) -> (TlsSession, TlsSession)
+fn chat_pair(suites: [TlsCipherSuite], client_groups: [TlsNamedGroup],
+             server_groups: [TlsNamedGroup]) -> (TlsSession, TlsSession)
     var cc = tlshs.client_config("loopback", tlscert.empty_root_store())
     cc = tlshs.with_suites(cc, suites)
     cc = tlshs.with_groups(cc, client_groups)

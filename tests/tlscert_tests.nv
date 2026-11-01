@@ -175,15 +175,15 @@ fn k_cv_sig() -> Bytes
 fn k_cv_hash() -> Bytes
     hx("54e6289e14c7b0e7ad9acc2dfc4c1e3d027d0eef7f5c4c3fe7c292761d0e06a6")
 
-
 fn verdict(chain: [Bytes], host: Str, roots: [Bytes]) -> Str
     match tlscert.verify_chain(chain, host, now(), tlscert.root_store(roots), tlscert.native_checker(), lim())
-        Ok(v) => "ok ${v.matched_name} ${v.path_len}"
+        Ok(v)  => "ok ${v.matched_name} ${v.path_len}"
         Err(e) => e.message()
 
-fn verdict_with(chain: [Bytes], host: Str, roots: [Bytes], checker: TlsFnSigCheck, limits: TlsCertLimits) -> Str
+fn verdict_with(chain: [Bytes], host: Str, roots: [Bytes], checker: TlsFnSigCheck,
+                limits: TlsCertLimits) -> Str
     match tlscert.verify_chain(chain, host, now(), tlscert.root_store(roots), checker, limits)
-        Ok(v) => "ok ${v.matched_name} ${v.path_len}"
+        Ok(v)  => "ok ${v.matched_name} ${v.path_len}"
         Err(e) => e.message()
 
 @test
@@ -219,68 +219,71 @@ fn test_reading_certificates() [io]
             test.assert_eq(list.len(names), 2)
             test.assert_eq_str(names[0], "server.test")
             test.assert_eq_str(names[1], "*.wild.test")
-        Err(e) => test.fail(e.message())
+        Err(e)    => test.fail(e.message())
     match tlscert.dns_names_of(k_nosan(), lim())
         Ok(names) => test.assert_eq(list.len(names), 0)
-        Err(e) => test.fail(e.message())
+        Err(e)    => test.fail(e.message())
     match tlscert.name_matches(k_leaf(), "x.wild.test", lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.name_matches(k_leaf(), "x.other.test", lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.name_matches(k_nosan(), "server.test", lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
-    let tiny = TlsCertLimits { max_chain_len: 4, max_certificate_bytes: 65536, max_names: 1, refuse_unknown_critical: true }
+    let tiny = TlsCertLimits { max_chain_len: 4,
+        max_certificate_bytes: 65536,
+        max_names: 1,
+        refuse_unknown_critical: true }
     match tlscert.dns_names_of(k_leaf(), tiny)
         Err(e) => test.assert_eq_str(e.message(), "tls certificate: the chain has 2 certificates, the limit is 1")
-        Ok(_) => test.fail("two names, the limit is one")
+        Ok(_)  => test.fail("two names, the limit is one")
 
     test.case("validity, CA flag and path length")
     match tlscert.valid_at(k_leaf(), now(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.valid_at(k_expired(), now(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.is_ca(k_root(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.is_ca(k_leaf(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.path_len_of(k_inter(), lim())
-        Ok(n) => test.assert_eq(n ?? -1, 0)
+        Ok(n)  => test.assert_eq(n ?? -1, 0)
         Err(e) => test.fail(e.message())
     match tlscert.path_len_of(k_root(), lim())
-        Ok(n) => test.assert(n == None)
+        Ok(n)  => test.assert(n == None)
         Err(e) => test.fail(e.message())
     match tlscert.path_len_of(k_nosan(), lim())
-        Ok(n) => test.assert(n == None)
+        Ok(n)  => test.assert(n == None)
         Err(e) => test.fail(e.message())
 
     test.case("key usage and extended key usage")
     match tlscert.allows_server_auth(k_leaf(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_server_auth(k_clientonly(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_server_auth(k_anyeku(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_server_auth(k_nosign(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_server_auth(k_root(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_client_auth(k_clientonly(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.allows_client_auth(k_leaf(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
 
     test.case("the signed bytes, the scheme, the signature and the key")
@@ -288,7 +291,7 @@ fn test_reading_certificates() [io]
         Ok(tbs) =>
             test.assert(bytes.len(tbs) > 100)
             test.assert_eq(bytes.byte_at(tbs, 0) ?? 0, 0x30)
-        Err(e) => test.fail(e.message())
+        Err(e)  => test.fail(e.message())
     match tlscert.signature_scheme_of(k_leaf(), lim())
         Ok(sc) => test.assert_eq(tlsmsg.scheme_code(sc), 0x0403)
         Err(e) => test.fail(e.message())
@@ -309,29 +312,33 @@ fn test_reading_certificates() [io]
         Err(e) => test.fail(e.message())
     match tlscert.signature_of(k_leaf(), lim())
         Ok(sig) => test.assert(bytes.len(sig) > 60)
-        Err(e) => test.fail(e.message())
+        Err(e)  => test.fail(e.message())
     match tlscert.spki_of(k_leaf(), lim())
         Ok(spki) => test.assert_eq_str(bytes.to_hex(spki), bytes.to_hex(k_ec_spki()))
-        Err(e) => test.fail(e.message())
+        Err(e)   => test.fail(e.message())
     match tlscert.spki_of(k_rsa_leaf(), lim())
         Ok(spki) => test.assert_eq_str(bytes.to_hex(spki), bytes.to_hex(k_rsa_spki()))
-        Err(e) => test.fail(e.message())
+        Err(e)   => test.fail(e.message())
 
     test.case("who issued whom, by the encoded names")
     match tlscert.issued_by(k_leaf(), k_inter(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.issued_by(k_leaf(), k_root(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
 
     test.case("bytes that are not a certificate")
     match tlscert.dns_names_of(hx("3003020100"), lim())
-        Err(e) => test.assert_eq_str(e.message(), "tls certificate: certificate 0 is malformed at offset 0".replace("offset 0","offset 0"))
-        Ok(_) => test.fail("not a certificate")
-    match tlscert.signed_data(k_leaf(), TlsCertLimits { max_chain_len: 4, max_certificate_bytes: 10, max_names: 4, refuse_unknown_critical: true })
+        Err(e) => test.assert_eq_str(e.message(),
+            "tls certificate: certificate 0 is malformed at offset 0".replace("offset 0", "offset 0"))
+        Ok(_)  => test.fail("not a certificate")
+    match tlscert.signed_data(k_leaf(), TlsCertLimits { max_chain_len: 4,
+        max_certificate_bytes: 10,
+        max_names: 4,
+        refuse_unknown_critical: true })
         Err(e) => test.assert_eq_str(e.message(), "tls certificate: certificate 0 is malformed at offset 0")
-        Ok(_) => test.fail("over the size limit")
+        Ok(_)  => test.fail("over the size limit")
 @test
 fn test_verifying_chains() [io]
     test.case("an ECDSA chain from a trusted root, by the exact name and by a wildcard")
@@ -347,56 +354,79 @@ fn test_verifying_chains() [io]
     test.assert_eq_str(verdict([k_rsa_leaf384()], "server.test", [k_rsa_root()]), "ok server.test 2")
 
     test.case("no trust anchor, or a root that is not this chain's")
-    test.assert_eq_str(verdict([k_leaf(), k_inter()], "server.test", []), "tls certificate: the chain does not end at a trusted root")
-    test.assert_eq_str(verdict([k_leaf(), k_inter()], "server.test", [k_other()]), "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(verdict([k_leaf(), k_inter()], "server.test", []),
+        "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(verdict([k_leaf(), k_inter()], "server.test", [k_other()]),
+        "tls certificate: the chain does not end at a trusted root")
     test.assert_eq_str(verdict([k_leaf(), k_inter()], "server.test", [hx("00"), k_root()]), "ok server.test 3")
-    test.assert_eq_str(verdict([k_leaf()], "server.test", [k_root()]), "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(verdict([k_leaf()], "server.test", [k_root()]),
+        "tls certificate: the chain does not end at a trusted root")
 
     test.case("the name, the dates, the purpose, the extensions")
-    test.assert_eq_str(verdict([k_leaf(), k_inter()], "other.test", [k_root()]), "tls certificate: no name in it matches other.test")
-    test.assert_eq_str(verdict([k_nosan(), k_inter()], "server.test", [k_root()]), "tls certificate: no name in it matches server.test")
-    test.assert_eq_str(verdict([k_expired(), k_inter()], "server.test", [k_root()]), "tls certificate: expired, it was valid until 2021-01-01T00:00:00Z")
-    test.assert_eq_str(verdict([k_future(), k_inter()], "server.test", [k_root()]), "tls certificate: not yet valid, it is valid from 2038-01-01T00:00:00Z")
-    test.assert_eq_str(verdict([k_clientonly(), k_inter()], "server.test", [k_root()]), "tls certificate: certificate 0 does not allow server authentication")
-    test.assert_eq_str(verdict([k_crit(), k_inter()], "server.test", [k_root()]), "tls certificate: a critical extension 1.2.3.4.5.6 is not understood")
+    test.assert_eq_str(verdict([k_leaf(), k_inter()], "other.test", [k_root()]),
+        "tls certificate: no name in it matches other.test")
+    test.assert_eq_str(verdict([k_nosan(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: no name in it matches server.test")
+    test.assert_eq_str(verdict([k_expired(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: expired, it was valid until 2021-01-01T00:00:00Z")
+    test.assert_eq_str(verdict([k_future(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: not yet valid, it is valid from 2038-01-01T00:00:00Z")
+    test.assert_eq_str(verdict([k_clientonly(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: certificate 0 does not allow server authentication")
+    test.assert_eq_str(verdict([k_crit(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: a critical extension 1.2.3.4.5.6 is not understood")
 
     test.case("a signature that does not verify")
-    test.assert_eq_str(verdict([k_badsig(), k_inter()], "server.test", [k_root()]), "tls certificate: the signature of certificate 0 does not verify")
+    test.assert_eq_str(verdict([k_badsig(), k_inter()], "server.test", [k_root()]),
+        "tls certificate: the signature of certificate 0 does not verify")
 
     test.case("an intermediate that is not a CA, and one that allows too short a path")
-    test.assert_eq_str(verdict([k_notca_leaf(), k_notca()], "server.test", [k_root()]), "tls certificate: certificate 1 signs another but is not a CA")
-    test.assert_eq_str(verdict([k_pl_leaf(), k_pl_i2(), k_pl_i1()], "server.test", [k_root()]), "tls certificate: certificate 2 allows a path of at most 0 below it")
+    test.assert_eq_str(verdict([k_notca_leaf(), k_notca()], "server.test", [k_root()]),
+        "tls certificate: certificate 1 signs another but is not a CA")
+    test.assert_eq_str(verdict([k_pl_leaf(), k_pl_i2(), k_pl_i1()], "server.test", [k_root()]),
+        "tls certificate: certificate 2 allows a path of at most 0 below it")
 
     test.case("a chain the checker cannot check names the scheme")
-    test.assert_eq_str(verdict([k_p384_leaf()], "server.test", [k_p384_root()]), "tls certificate: signature scheme 1283 cannot be checked")
-    test.assert_eq_str(verdict([k_ed_leaf()], "server.test", [k_ed_root()]), "tls certificate: signature scheme 2055 cannot be checked")
-    test.assert_eq_str(verdict([k_rsa_leaf512()], "server.test", [k_rsa_root()]), "tls certificate: signature scheme 1537 cannot be checked")
+    test.assert_eq_str(verdict([k_p384_leaf()], "server.test", [k_p384_root()]),
+        "tls certificate: signature scheme 1283 cannot be checked")
+    test.assert_eq_str(verdict([k_ed_leaf()], "server.test", [k_ed_root()]),
+        "tls certificate: signature scheme 2055 cannot be checked")
+    test.assert_eq_str(verdict([k_rsa_leaf512()], "server.test", [k_rsa_root()]),
+        "tls certificate: signature scheme 1537 cannot be checked")
     test.assert_eq_str(verdict_with([k_leaf(), k_inter()], "server.test", [k_root()], tlscert.no_checker(), lim()),
         "tls certificate: signature scheme 1027 cannot be checked")
 
     test.case("limits: an empty chain, a long one, a large certificate, bytes that are not one")
-    test.assert_eq_str(verdict([], "server.test", [k_root()]), "tls certificate: certificate 0 is malformed at offset 0")
-    let one = TlsCertLimits { max_chain_len: 1, max_certificate_bytes: 65536, max_names: 100, refuse_unknown_critical: true }
+    test.assert_eq_str(verdict([], "server.test", [k_root()]),
+        "tls certificate: certificate 0 is malformed at offset 0")
+    let one = TlsCertLimits { max_chain_len: 1,
+        max_certificate_bytes: 65536,
+        max_names: 100,
+        refuse_unknown_critical: true }
     test.assert_eq_str(verdict_with([k_leaf(), k_inter()], "server.test", [k_root()], tlscert.native_checker(), one),
         "tls certificate: the chain has 2 certificates, the limit is 1")
-    let small = TlsCertLimits { max_chain_len: 4, max_certificate_bytes: 100, max_names: 100, refuse_unknown_critical: true }
+    let small = TlsCertLimits { max_chain_len: 4,
+        max_certificate_bytes: 100,
+        max_names: 100,
+        refuse_unknown_critical: true }
     test.assert_eq_str(verdict_with([k_leaf(), k_inter()], "server.test", [k_root()], tlscert.native_checker(), small),
         "tls certificate: certificate 0 is malformed at offset 0")
-    test.assert_eq_str(verdict([hx("3003020100")], "server.test", [k_root()]), "tls certificate: certificate 0 is malformed at offset 0")
+    test.assert_eq_str(verdict([hx("3003020100")], "server.test", [k_root()]),
+        "tls certificate: certificate 0 is malformed at offset 0")
 
     test.case("a root store, a checker and the questions asked before verifying")
     test.assert_eq(tlscert.root_count(tlscert.root_store([k_root(), k_other()])), 2)
     test.assert_eq(tlscert.root_count(tlscert.empty_root_store()), 0)
     test.assert_eq(tlscert.embedded_cert_limits().max_chain_len, 3)
     match tlscert.schemes_supported([k_leaf(), k_inter()], tlscert.native_checker(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
     match tlscert.schemes_supported([k_leaf(), k_p384_leaf()], tlscert.native_checker(), lim())
-        Ok(b) => test.assert(not b)
+        Ok(b)  => test.assert(not b)
         Err(e) => test.fail(e.message())
     match tlscert.schemes_supported([hx("3003020100")], tlscert.native_checker(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("not a certificate")
+        Ok(_)  => test.fail("not a certificate")
 
 fn accept_all(scheme: TlsSigScheme, spki: Bytes, message: Bytes, signature: Bytes) -> Bool
     true
@@ -447,74 +477,91 @@ fn test_checkers() [io]
 
     test.case("a CertificateVerify is checked over the signer's context")
     match tlscert.verify_handshake_signature(n, k_cv_spki(), TlsServerRole, TlsEcdsaP256Sha256, k_cv_hash(), k_cv_sig())
-        Ok(_) => test.assert(true)
+        Ok(_)  => test.assert(true)
         Err(e) => test.fail(e.message())
     match tlscert.verify_handshake_signature(n, k_cv_spki(), TlsClientRole, TlsEcdsaP256Sha256, k_cv_hash(), k_cv_sig())
         Err(e) => test.assert_eq_str(e.message(), "tls certificate: the signature of certificate 0 does not verify")
-        Ok(_) => test.fail("the other role's context")
+        Ok(_)  => test.fail("the other role's context")
     match tlscert.verify_handshake_signature(none, k_cv_spki(), TlsServerRole, TlsEcdsaP256Sha256, k_cv_hash(), k_cv_sig())
         Err(e) => test.assert_eq_str(e.message(), "tls certificate: signature scheme 1027 cannot be checked")
-        Ok(_) => test.fail("no checker")
+        Ok(_)  => test.fail("no checker")
 
 @test
 fn test_words_of_certificate_refusals() [io]
-    test.assert_eq_str(TlsCertPathLenExceeded(2, 1).message(), "tls certificate: certificate 2 allows a path of at most 1 below it")
-    test.assert_eq_str(TlsCertAlgorithmMismatch(1).message(), "tls certificate: the two signature algorithms of certificate 1 disagree")
-    test.assert_eq_str(TlsCertUsageForbidden(0).message(), "tls certificate: certificate 0 does not allow server authentication")
+    test.assert_eq_str(TlsCertPathLenExceeded(2, 1).message(),
+        "tls certificate: certificate 2 allows a path of at most 1 below it")
+    test.assert_eq_str(TlsCertAlgorithmMismatch(1).message(),
+        "tls certificate: the two signature algorithms of certificate 1 disagree")
+    test.assert_eq_str(TlsCertUsageForbidden(0).message(),
+        "tls certificate: certificate 0 does not allow server authentication")
     test.assert_eq_str(TlsCertNotACa(1).message(), "tls certificate: certificate 1 signs another but is not a CA")
-    test.assert_eq_str(TlsCertBadSignature(3).message(), "tls certificate: the signature of certificate 3 does not verify")
-    test.assert_eq_str(TlsCertChainTooLong(11, 10).message(), "tls certificate: the chain has 11 certificates, the limit is 10")
+    test.assert_eq_str(TlsCertBadSignature(3).message(),
+        "tls certificate: the signature of certificate 3 does not verify")
+    test.assert_eq_str(TlsCertChainTooLong(11, 10).message(),
+        "tls certificate: the chain has 11 certificates, the limit is 10")
 
 @test
 fn test_crafted_inputs() [io]
     test.case("every refusal of x509-nv has its words here")
-    test.assert_eq_str(tlscert.from_x509(X509EmptyTrustSet, 0).message(), "tls certificate: the chain does not end at a trusted root")
-    test.assert_eq_str(tlscert.from_x509(X509KeyCertSignNotPermitted(2), 0).message(), "tls certificate: certificate 2 signs another but is not a CA")
-    test.assert_eq_str(tlscert.from_x509(X509ChainTooLong(9, 8), 0).message(), "tls certificate: the chain has 9 certificates, the limit is 8")
-    test.assert_eq_str(tlscert.from_x509(X509NameConstraintViolated(1, "x.test"), 0).message(), "tls certificate: no name in it matches x.test")
-    test.assert_eq_str(tlscert.from_x509(X509AlgorithmMismatch(1), 0).message(), "tls certificate: the two signature algorithms of certificate 1 disagree")
-    test.assert_eq_str(tlscert.from_x509(X509SignatureInvalid(1), 0).message(), "tls certificate: the signature of certificate 1 does not verify")
-    test.assert_eq_str(tlscert.from_x509(X509KeyPurposeNotPermitted(0, "x"), 0).message(), "tls certificate: certificate 0 does not allow server authentication")
-    test.assert_eq_str(tlscert.from_x509(X509BadVersion(5, 9), 3).message(), "tls certificate: certificate 3 is malformed at offset 5")
-    test.assert_eq_str(tlscert.from_x509(X509BadExtensionValue(6, "x"), 3).message(), "tls certificate: certificate 3 is malformed at offset 6")
-    test.assert_eq_str(tlscert.from_x509(X509ImpossibleField(7, "f", "w"), 3).message(), "tls certificate: certificate 3 is malformed at offset 7")
-    test.assert_eq_str(tlscert.from_x509(X509EmptyChain, 3).message(), "tls certificate: certificate 3 is malformed at offset 0")
+    test.assert_eq_str(tlscert.from_x509(X509EmptyTrustSet, 0).message(),
+        "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(tlscert.from_x509(X509KeyCertSignNotPermitted(2), 0).message(),
+        "tls certificate: certificate 2 signs another but is not a CA")
+    test.assert_eq_str(tlscert.from_x509(X509ChainTooLong(9, 8), 0).message(),
+        "tls certificate: the chain has 9 certificates, the limit is 8")
+    test.assert_eq_str(tlscert.from_x509(X509NameConstraintViolated(1, "x.test"), 0).message(),
+        "tls certificate: no name in it matches x.test")
+    test.assert_eq_str(tlscert.from_x509(X509AlgorithmMismatch(1), 0).message(),
+        "tls certificate: the two signature algorithms of certificate 1 disagree")
+    test.assert_eq_str(tlscert.from_x509(X509SignatureInvalid(1), 0).message(),
+        "tls certificate: the signature of certificate 1 does not verify")
+    test.assert_eq_str(tlscert.from_x509(X509KeyPurposeNotPermitted(0, "x"), 0).message(),
+        "tls certificate: certificate 0 does not allow server authentication")
+    test.assert_eq_str(tlscert.from_x509(X509BadVersion(5, 9), 3).message(),
+        "tls certificate: certificate 3 is malformed at offset 5")
+    test.assert_eq_str(tlscert.from_x509(X509BadExtensionValue(6, "x"), 3).message(),
+        "tls certificate: certificate 3 is malformed at offset 6")
+    test.assert_eq_str(tlscert.from_x509(X509ImpossibleField(7, "f", "w"), 3).message(),
+        "tls certificate: certificate 3 is malformed at offset 7")
+    test.assert_eq_str(tlscert.from_x509(X509EmptyChain, 3).message(),
+        "tls certificate: certificate 3 is malformed at offset 0")
 
     test.case("garbage where an extension should be")
     match tlscert.dns_names_of(k_junk_san(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("garbage SAN")
+        Ok(_)  => test.fail("garbage SAN")
     match tlscert.is_ca(k_junk_bc(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("garbage basicConstraints")
+        Ok(_)  => test.fail("garbage basicConstraints")
     match tlscert.path_len_of(k_junk_bc(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("garbage basicConstraints")
+        Ok(_)  => test.fail("garbage basicConstraints")
     match tlscert.allows_server_auth(k_junk_ku(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("garbage keyUsage")
+        Ok(_)  => test.fail("garbage keyUsage")
     match tlscert.allows_server_auth(k_junk_eku(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("garbage extendedKeyUsage")
+        Ok(_)  => test.fail("garbage extendedKeyUsage")
 
     test.case("a certificate with no extensions at all")
     match tlscert.path_len_of(k_bare(), lim())
-        Ok(n) => test.assert(n == None)
+        Ok(n)  => test.assert(n == None)
         Err(e) => test.fail(e.message())
     match tlscert.allows_server_auth(k_bare(), lim())
-        Ok(b) => test.assert(b)
+        Ok(b)  => test.assert(b)
         Err(e) => test.fail(e.message())
 
     test.case("an algorithm that is none of those this package names")
     match tlscert.signature_scheme_of(k_ecdsa512(), lim())
         Err(e) => test.assert_eq_str(e.message(), "tls certificate: signature scheme 0 cannot be checked")
-        Ok(_) => test.fail("ECDSA with SHA-512")
+        Ok(_)  => test.fail("ECDSA with SHA-512")
     match tlscert.schemes_supported([k_ecdsa512()], tlscert.native_checker(), lim())
         Err(_) => test.assert(true)
-        Ok(_) => test.fail("ECDSA with SHA-512")
+        Ok(_)  => test.fail("ECDSA with SHA-512")
 
     test.case("a bad certificate later in the chain")
-    test.assert(str.starts_with(verdict([k_leaf(), hx("3003020100")], "server.test", [k_root()]), "tls certificate: certificate 1 is malformed at offset"))
+    test.assert(str.starts_with(verdict([k_leaf(), hx("3003020100")], "server.test", [k_root()]),
+        "tls certificate: certificate 1 is malformed at offset"))
 
     test.case("keys the native checker must refuse")
     let n = tlscert.native_checker()
