@@ -55,6 +55,7 @@
 // carries the one function that reads the platform's, and its row says
 // `[fs]`.
 
+use std.list
 use tlsmsg
 
 // The certificates a chain is allowed to end at.
@@ -180,7 +181,7 @@ pub struct TlsFnSigCheck
 // that says which schemes it implements.
 pub fn checker_of(check: fn(TlsSigScheme, Bytes, Bytes, Bytes) -> Bool,
                   supports: fn(TlsSigScheme) -> Bool) -> TlsFnSigCheck []
-    todo("tls-nv.tlscert.checker_of")
+    TlsFnSigCheck { check: check, supports: supports }
 
 // A checker that implements nothing and verifies nothing.
 //
@@ -190,28 +191,36 @@ pub fn checker_of(check: fn(TlsSigScheme, Bytes, Bytes, Bytes) -> Bool,
 // published.  A caller sees the missing primitive by name rather than a
 // connection that appeared to verify.
 pub fn no_checker() -> TlsFnSigCheck []
-    todo("tls-nv.tlscert.no_checker")
+    TlsFnSigCheck { check: refuse_all, supports: support_none }
+
+fn refuse_all(scheme: TlsSigScheme, spki: Bytes, message: Bytes, signature: Bytes) -> Bool
+    false
+
+fn support_none(scheme: TlsSigScheme) -> Bool
+    false
 
 // A root store from DER certificates.
 pub fn root_store(anchors: [Bytes]) -> TlsRootStore []
-    todo("tls-nv.tlscert.root_store")
+    TlsRootStore { anchors: anchors }
 
 // A root store that trusts nothing, for a connection pinned by public
 // key.
 pub fn empty_root_store() -> TlsRootStore []
-    todo("tls-nv.tlscert.empty_root_store")
+    TlsRootStore { anchors: [] }
 
 // How many anchors a store holds.
 pub fn root_count(s: TlsRootStore) -> Int []
-    todo("tls-nv.tlscert.root_count")
+    list.len(s.anchors)
 
 // Limits a public-web client is comfortable with.
 pub fn default_cert_limits() -> TlsCertLimits []
-    todo("tls-nv.tlscert.default_cert_limits")
+    TlsCertLimits { max_chain_len: 10, max_certificate_bytes: 65536, max_names: 100,
+                    refuse_unknown_critical: true }
 
 // Limits for a device: a chain of three, a 4 KiB certificate ceiling.
 pub fn embedded_cert_limits() -> TlsCertLimits []
-    todo("tls-nv.tlscert.embedded_cert_limits")
+    TlsCertLimits { max_chain_len: 3, max_certificate_bytes: 4096, max_names: 16,
+                    refuse_unknown_critical: true }
 
 // Whether any dNSName in the certificate matches the host.
 //
@@ -346,7 +355,33 @@ pub fn schemes_supported<V: TlsSigCheck[e]>(chain: [Bytes], checker: V,
 // ```
 impl Error for TlsVerifyFault
     fn message(self) -> Str
-        todo("tls-nv.tlscert.TlsVerifyFault.message")
+        match self
+            TlsCertExpired(not_after) =>
+                "tls certificate: expired, it was valid until ${not_after}"
+            TlsCertNotYetValid(not_before) =>
+                "tls certificate: not yet valid, it is valid from ${not_before}"
+            TlsCertNameMismatch(wanted) =>
+                "tls certificate: no name in it matches ${wanted}"
+            TlsCertChainTooLong(length, limit) =>
+                "tls certificate: the chain has ${length} certificates, the limit is ${limit}"
+            TlsCertNoTrustAnchor =>
+                "tls certificate: the chain does not end at a trusted root"
+            TlsCertBadSignature(index) =>
+                "tls certificate: the signature of certificate ${index} does not verify"
+            TlsCertNotACa(index) =>
+                "tls certificate: certificate ${index} signs another but is not a CA"
+            TlsCertPathLenExceeded(index, allowed) =>
+                "tls certificate: certificate ${index} allows a path of at most ${allowed} below it"
+            TlsCertUnknownCriticalExtension(oid) =>
+                "tls certificate: a critical extension ${oid} is not understood"
+            TlsCertUsageForbidden(index) =>
+                "tls certificate: certificate ${index} does not allow server authentication"
+            TlsCertMalformed(index, offset) =>
+                "tls certificate: certificate ${index} is malformed at offset ${offset}"
+            TlsCertSchemeUnsupported(scheme) =>
+                "tls certificate: signature scheme ${tlsmsg.scheme_code(scheme)} cannot be checked"
+            TlsCertAlgorithmMismatch(index) =>
+                "tls certificate: the two signature algorithms of certificate ${index} disagree"
 
 // A checker made of two named functions, costing nothing.
 //
@@ -363,7 +398,9 @@ impl Error for TlsVerifyFault
 // ```
 impl TlsSigCheck[] for TlsFnSigCheck
     fn tls_check(self, scheme: TlsSigScheme, spki: Bytes, message: Bytes, signature: Bytes) -> Bool
-        todo("tls-nv.tlscert.TlsFnSigCheck.tls_check")
+        let f = self.check
+        f(scheme, spki, message, signature)
 
     fn tls_supports(self, scheme: TlsSigScheme) -> Bool
-        todo("tls-nv.tlscert.TlsFnSigCheck.tls_supports")
+        let f = self.supports
+        f(scheme)

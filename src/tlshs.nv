@@ -1,6 +1,5 @@
 // tlshs.nv — the handshake, as a value that performs nothing.
 //
-// Every body here is a `todo()`; the signatures are the design.
 // Every row is `[]`.
 //
 // THIS IS THE MODULE THE PACKAGE IS ABOUT.  A `TlsSession` is a client
@@ -51,6 +50,9 @@
 // made a replayable request the default for whoever did not read this
 // paragraph.  The README says what it would take to add it.
 
+use std.bytes
+use std.list
+use hkdf
 use tlscert
 use tlssuite
 use tlsmsg
@@ -93,6 +95,10 @@ pub struct TlsServerConfig
     client_roots: TlsRootStore
     msg_limits: TlsMsgLimits
     cert_limits: TlsCertLimits
+    // Extensions written into EncryptedExtensions ahead of the ones this
+    // package adds (ALPN, the server_name acknowledgement).  Empty by
+    // default.
+    ee_extensions: [TlsExtension]
 
 // Where a handshake stands.
 pub enum TlsHsState
@@ -101,6 +107,10 @@ pub enum TlsHsState
     // A HelloRetryRequest arrived; the transcript has been rewritten
     // and a second ClientHello is going out.
     TlsWaitSecondServerHello
+    // A server that has begun and waits for the ClientHello, and then
+    // for the second one after a HelloRetryRequest.
+    TlsWaitClientHello
+    TlsWaitSecondClientHello
     TlsWaitEncryptedExtensions
     TlsWaitCertificate
     TlsWaitCertificateVerify
@@ -160,6 +170,10 @@ pub enum TlsAction
     // the host's step because the clock and the signature checker are
     // the host's.
     TlsCheckCertificate(count: Int)
+    // A CertificateVerify arrived.  `pending_signature_check` is what
+    // to check, `tlscert.verify_handshake_signature` is how, and
+    // `supply_signature_verdict` is where the answer goes.
+    TlsCheckSignature(scheme: TlsSigScheme)
     // A CertificateVerify has to be produced.  `pending_signature_input`
     // is the content, and `supply_signature` is the answer.  A server
     // only; the private key is never in this package.
@@ -184,24 +198,61 @@ pub struct TlsStep
     session: TlsSession
     action: TlsAction
 
+// What a `TlsCheckSignature` action asks the host to verify: the
+// signature a peer's CertificateVerify carried, and the hash of the
+// transcript it was made over.  The host runs
+// `tlscert.verify_handshake_signature` with the leaf's key.
+pub struct TlsSignatureCheck
+    signer: TlsRole
+    scheme: TlsSigScheme
+    transcript_hash: Bytes
+    signature: Bytes
+
 // A handshake in progress — client or server.
 //
 // Opaque.  The fields are here because a struct needs them, and every
-// question a caller has an answer to is a function on this page.
+// question a caller has an answer to is a function on this page.  The
+// fields are `var` and a session is changed in place: the `TlsStep` a
+// call answers holds the same session, and a caller that keeps using
+// the one it passed in sees the same thing.
 pub struct TlsSession
-    role: TlsRole
-    state: TlsHsState
-    suite: TlsCipherSuite
-    secrets: TlsSecrets
-    transcript: TlsTranscript
-    read_keys: TlsTrafficKeys
-    write_keys: TlsTrafficKeys
-    incoming: Bytes
-    outgoing: Bytes
-    plaintext: Bytes
-    chain: [Bytes]
-    alpn: Str
-    encrypted: Bool
+    var role: TlsRole
+    var state: TlsHsState
+    var suite: TlsCipherSuite
+    var secrets: TlsSecrets
+    var transcript: TlsTranscript
+    var read_keys: TlsTrafficKeys
+    var write_keys: TlsTrafficKeys
+    var read_secret: Bytes
+    var write_secret: Bytes
+    var reader: TlsRecordReader
+    var hs_buf: Bytes
+    var hs_out: Bytes
+    var outgoing: Bytes
+    var plaintext: Bytes
+    var chain: [Bytes]
+    var alpn: Str
+    var read_encrypted: Bool
+    var write_encrypted: Bool
+    var ccfg: TlsClientConfig
+    var scfg: TlsServerConfig
+    var random: Bytes
+    var shares: [TlsKeyShareEntry]
+    var sent_group: Int
+    var want: Int
+    var peer_share: ?TlsKeyShareEntry
+    var pending_sig: ?Bytes
+    var pending_scheme: ?TlsSigScheme
+    var sig_check: ?TlsSignatureCheck
+    var done_signal: Bool
+    var peer_closed: Bool
+    var close_sent: Bool
+    var hrr_done: Bool
+    var cert_request: Bool
+    var session_id: Bytes
+    var hello: ?TlsClientHello
+    var cookie: ?Bytes
+    var tickets: [TlsTicket]
 
 // What the state machine refuses, as distinct from what it reports to
 // the peer as an alert.
@@ -239,45 +290,101 @@ pub enum TlsHsFault
 
 // A client configuration for a host, verified against a root store.
 pub fn client_config(server_name: Str, roots: TlsRootStore) -> TlsClientConfig []
-    todo("tls-nv.tlshs.client_config")
+    TlsClientConfig { server_name: server_name, roots: roots, suites: tlssuite.default_suites(),
+                      groups: tlsmsg.default_groups(), schemes: tlsmsg.default_schemes(), alpn: [],
+                      msg_limits: tlsmsg.default_limits(), cert_limits: tlscert.default_cert_limits(),
+                      keep_tickets: false }
 
 // Offer these ALPN protocols, in this order.
 pub fn with_alpn(c: TlsClientConfig, protocols: [Str]) -> TlsClientConfig []
-    todo("tls-nv.tlshs.with_alpn")
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: c.suites, groups: c.groups,
+                      schemes: c.schemes, alpn: protocols, msg_limits: c.msg_limits,
+                      cert_limits: c.cert_limits, keep_tickets: c.keep_tickets }
 
 // Offer these cipher suites instead of the default.
 pub fn with_suites(c: TlsClientConfig, suites: [TlsCipherSuite]) -> TlsClientConfig []
-    todo("tls-nv.tlshs.with_suites")
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: suites, groups: c.groups,
+                      schemes: c.schemes, alpn: c.alpn, msg_limits: c.msg_limits,
+                      cert_limits: c.cert_limits, keep_tickets: c.keep_tickets }
 
 // Offer these key-exchange groups instead of the default.
 pub fn with_groups(c: TlsClientConfig, groups: [TlsNamedGroup]) -> TlsClientConfig []
-    todo("tls-nv.tlshs.with_groups")
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: c.suites, groups: groups,
+                      schemes: c.schemes, alpn: c.alpn, msg_limits: c.msg_limits,
+                      cert_limits: c.cert_limits, keep_tickets: c.keep_tickets }
 
 // Advertise these signature schemes instead of the default.
 pub fn with_schemes(c: TlsClientConfig, schemes: [TlsSigScheme]) -> TlsClientConfig []
-    todo("tls-nv.tlshs.with_schemes")
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: c.suites, groups: c.groups,
+                      schemes: schemes, alpn: c.alpn, msg_limits: c.msg_limits,
+                      cert_limits: c.cert_limits, keep_tickets: c.keep_tickets }
 
 // Use these message and certificate limits — an embedded caller's, for
 // instance.
 pub fn with_limits(c: TlsClientConfig, msg: TlsMsgLimits, cert: TlsCertLimits) -> TlsClientConfig []
-    todo("tls-nv.tlshs.with_limits")
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: c.suites, groups: c.groups,
+                      schemes: c.schemes, alpn: c.alpn, msg_limits: msg,
+                      cert_limits: cert, keep_tickets: c.keep_tickets }
+
+// Keep the NewSessionTickets the server sends.
+pub fn with_tickets(c: TlsClientConfig) -> TlsClientConfig []
+    TlsClientConfig { server_name: c.server_name, roots: c.roots, suites: c.suites, groups: c.groups,
+                      schemes: c.schemes, alpn: c.alpn, msg_limits: c.msg_limits,
+                      cert_limits: c.cert_limits, keep_tickets: true }
 
 // A server configuration presenting this chain, leaf first.
 pub fn server_config(chain: [Bytes]) -> TlsServerConfig []
-    todo("tls-nv.tlshs.server_config")
+    TlsServerConfig { chain: chain, suites: tlssuite.default_suites(), groups: tlsmsg.default_groups(),
+                      schemes: tlsmsg.default_schemes(), alpn: [], request_client_auth: false,
+                      client_roots: tlscert.empty_root_store(), msg_limits: tlsmsg.default_limits(),
+                      cert_limits: tlscert.default_cert_limits(), ee_extensions: [] }
 
 // Support these ALPN protocols, in the SERVER's order of preference —
 // which is the order that decides, RFC 7301 § 3.2.
 pub fn with_server_alpn(s: TlsServerConfig, protocols: [Str]) -> TlsServerConfig []
-    todo("tls-nv.tlshs.with_server_alpn")
+    TlsServerConfig { chain: s.chain, suites: s.suites, groups: s.groups, schemes: s.schemes,
+                      alpn: protocols, request_client_auth: s.request_client_auth,
+                      client_roots: s.client_roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: s.ee_extensions }
 
 // Ask the client for a certificate, verified against these roots.
+//
+// Client authentication is NOT IMPLEMENTED: a session built from this
+// configuration refuses to begin.
 pub fn with_client_auth(s: TlsServerConfig, roots: TlsRootStore) -> TlsServerConfig []
-    todo("tls-nv.tlshs.with_client_auth")
+    TlsServerConfig { chain: s.chain, suites: s.suites, groups: s.groups, schemes: s.schemes,
+                      alpn: s.alpn, request_client_auth: true,
+                      client_roots: roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: s.ee_extensions }
 
 // Sign with these schemes; the first one a client advertised is chosen.
 pub fn with_server_schemes(s: TlsServerConfig, schemes: [TlsSigScheme]) -> TlsServerConfig []
-    todo("tls-nv.tlshs.with_server_schemes")
+    TlsServerConfig { chain: s.chain, suites: s.suites, groups: s.groups, schemes: schemes,
+                      alpn: s.alpn, request_client_auth: s.request_client_auth,
+                      client_roots: s.client_roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: s.ee_extensions }
+
+// Offer these suites instead of the default.
+pub fn with_server_suites(s: TlsServerConfig, suites: [TlsCipherSuite]) -> TlsServerConfig []
+    TlsServerConfig { chain: s.chain, suites: suites, groups: s.groups, schemes: s.schemes,
+                      alpn: s.alpn, request_client_auth: s.request_client_auth,
+                      client_roots: s.client_roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: s.ee_extensions }
+
+// Accept these key-exchange groups instead of the default.
+pub fn with_server_groups(s: TlsServerConfig, groups: [TlsNamedGroup]) -> TlsServerConfig []
+    TlsServerConfig { chain: s.chain, suites: s.suites, groups: groups, schemes: s.schemes,
+                      alpn: s.alpn, request_client_auth: s.request_client_auth,
+                      client_roots: s.client_roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: s.ee_extensions }
+
+// Write these extensions into EncryptedExtensions, ahead of the ones
+// the session adds itself.
+pub fn with_ee_extensions(s: TlsServerConfig, exts: [TlsExtension]) -> TlsServerConfig []
+    TlsServerConfig { chain: s.chain, suites: s.suites, groups: s.groups, schemes: s.schemes,
+                      alpn: s.alpn, request_client_auth: s.request_client_auth,
+                      client_roots: s.client_roots, msg_limits: s.msg_limits,
+                      cert_limits: s.cert_limits, ee_extensions: exts }
 
 // A client session.
 //
@@ -286,48 +393,82 @@ pub fn with_server_schemes(s: TlsServerConfig, schemes: [TlsSigScheme]) -> TlsSe
 // handshake reproducible: a test supplies RFC 8448's recorded values
 // and asserts the bytes on the wire, which is not a thing an
 // implementation that generated its own randomness can do.
+//
+// The first entry of `key_shares` goes in the ClientHello; the others
+// wait for a HelloRetryRequest that names their group.
 pub fn client(cfg: TlsClientConfig, random: Bytes, key_shares: [TlsKeyShareEntry]) -> TlsSession []
-    todo("tls-nv.tlshs.client")
+    new_session(TlsClientRole, cfg, server_config([]), random, key_shares)
 
 // A server session, with the same argument discipline.
+//
+// `key_shares` holds one ephemeral public key per group the server will
+// complete; the host keeps the private halves.
 pub fn server(cfg: TlsServerConfig, random: Bytes, key_shares: [TlsKeyShareEntry]) -> TlsSession []
-    todo("tls-nv.tlshs.server")
+    new_session(TlsServerRole, client_config("", tlscert.empty_root_store()), cfg, random, key_shares)
 
 // Start: a client writes its ClientHello, a server waits for one.
 pub fn begin(s: TlsSession) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.begin")
+    var t = s
+    if t.state != TlsStart
+        return Err(TlsHsNothingPending("a session that has not begun"))
+    match t.role
+        TlsClientRole => conclude(var t, start_client(var t))
+        TlsServerRole => conclude(var t, start_server(var t))
 
 // Hand the session bytes from the peer.
 //
 // One call takes any number of bytes, whole records or parts of them:
 // the record layer inside reassembles, and a handshake message that
 // spans three records is as ordinary as three that share one.
-pub fn feed(s: TlsSession, chunk: [u8]) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.feed")
+//
+// An empty chunk is the way to ask a session what it wants next after
+// the host has acted on the previous answer.
+pub fn feed(s: TlsSession, chunk: Bytes) -> Result<TlsStep, TlsHsFault> []
+    var t = s
+    conclude(var t, feed_inner(var t, chunk))
 
 // Drain the bytes that have to go on the wire.
 pub fn take_outgoing(s: TlsSession) -> (TlsSession, Bytes) []
-    todo("tls-nv.tlshs.take_outgoing")
+    var t = s
+    let out = t.outgoing
+    t.outgoing = bytes.zeros(0)
+    (t, out)
 
 // Drain decrypted application data.
 pub fn take_plaintext(s: TlsSession) -> (TlsSession, Bytes) []
-    todo("tls-nv.tlshs.take_plaintext")
+    var t = s
+    let out = t.plaintext
+    t.plaintext = bytes.zeros(0)
+    (t, out)
 
 // The chain a `TlsCheckCertificate` action is asking about, leaf
 // first.
 pub fn pending_chain(s: TlsSession) -> [Bytes] []
-    todo("tls-nv.tlshs.pending_chain")
+    s.chain[:]
 
 // The group and peer public key a `TlsPerformKeyExchange` action is
 // asking about.
 pub fn pending_key_exchange(s: TlsSession) -> ?TlsKeyShareEntry []
-    todo("tls-nv.tlshs.pending_key_exchange")
+    if s.want == 1
+        s.peer_share
+    else
+        None
 
 // The bytes a `TlsSignTranscript` action wants signed — already the
 // 64-space context form, so a caller signs what it is given and makes
 // no decision about framing.
 pub fn pending_signature_input(s: TlsSession) -> ?Bytes []
-    todo("tls-nv.tlshs.pending_signature_input")
+    if s.want == 3
+        Some(bytes.clone(s.pending_sig ?? bytes.zeros(0)))
+    else
+        None
+
+// The signature a `TlsCheckSignature` action asks to have checked.
+pub fn pending_signature_check(s: TlsSession) -> ?TlsSignatureCheck []
+    if s.want == 4
+        s.sig_check
+    else
+        None
 
 // Answer a `TlsPerformKeyExchange`.
 //
@@ -335,7 +476,8 @@ pub fn pending_signature_input(s: TlsSession) -> ?Bytes []
 // x25519-nv, p256-nv, or a secure element the caller talks to — and
 // this package never sees it.
 pub fn supply_shared_secret(s: TlsSession, shared: Bytes) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.supply_shared_secret")
+    var t = s
+    conclude(var t, secret_inner(var t, shared))
 
 // Answer a `TlsCheckCertificate` with the verdict.
 //
@@ -345,18 +487,29 @@ pub fn supply_shared_secret(s: TlsSession, shared: Bytes) -> Result<TlsStep, Tls
 // failure look the same.
 pub fn supply_certificate_verdict(s: TlsSession,
                                   fault: ?TlsVerifyFault) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.supply_certificate_verdict")
+    var t = s
+    conclude(var t, verdict_inner(var t, 2, fault))
+
+// Answer a `TlsCheckSignature` with the verdict.
+pub fn supply_signature_verdict(s: TlsSession,
+                                fault: ?TlsVerifyFault) -> Result<TlsStep, TlsHsFault> []
+    var t = s
+    conclude(var t, verdict_inner(var t, 4, fault))
 
 // Answer a `TlsSignTranscript` with the signature.
 pub fn supply_signature(s: TlsSession, signature: Bytes) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.supply_signature")
+    var t = s
+    conclude(var t, signature_inner(var t, signature))
 
 // Encrypt application data into the outgoing buffer.
 //
 // Refused before `TlsConnected`, because the only thing that could be
 // sent earlier is early data and this package does not do early data.
 pub fn send_application_data(s: TlsSession, plaintext: Bytes) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.send_application_data")
+    var t = s
+    if t.state != TlsConnected or t.close_sent
+        return Err(TlsHsNothingPending("a connected session that has not closed"))
+    conclude(var t, emit(var t, TlsAppDataContent, plaintext))
 
 // Send a KeyUpdate, ratcheting the write key.
 //
@@ -364,7 +517,10 @@ pub fn send_application_data(s: TlsSession, plaintext: Bytes) -> Result<TlsStep,
 // KeyUpdate that does not ask again — a pair that asked each other
 // would ratchet forever.
 pub fn request_key_update(s: TlsSession, ask_peer: Bool) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.request_key_update")
+    var t = s
+    if t.state != TlsConnected or t.close_sent
+        return Err(TlsHsNothingPending("a connected session that has not closed"))
+    conclude(var t, key_update_inner(var t, ask_peer))
 
 // Send close_notify.
 //
@@ -373,31 +529,50 @@ pub fn request_key_update(s: TlsSession, ask_peer: Bool) -> Result<TlsStep, TlsH
 // is one whose peer cannot tell a finished response from a truncated
 // one, which is the truncation attack TLS 1.0 shipped with.
 pub fn close(s: TlsSession) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.close")
+    var t = s
+    if t.close_sent
+        return Err(TlsHsNothingPending("a session that has not closed"))
+    t.close_sent = true
+    conclude(var t, send_alert(var t, TlsCloseNotify))
 
 // Send a fatal alert and fail the session.
 pub fn abort(s: TlsSession, alert: TlsAlert) -> Result<TlsStep, TlsHsFault> []
-    todo("tls-nv.tlshs.abort")
+    var t = s
+    let r = send_alert(var t, alert)
+    t.state = TlsFailedState
+    t.want = 0
+    match r
+        Err(e) => Err(e)
+        Ok(_) => Ok(TlsStep { session: t, action: next_action(var t) })
 
 // Where the handshake stands.
 pub fn state_of(s: TlsSession) -> TlsHsState []
-    todo("tls-nv.tlshs.state_of")
+    s.state
 
 // The protocol ALPN agreed on, or `None` when none was negotiated.
 pub fn alpn_of(s: TlsSession) -> ?Str []
-    todo("tls-nv.tlshs.alpn_of")
+    if s.alpn == ""
+        None
+    else
+        Some(s.alpn)
 
 // The suite in use, or `None` before the ServerHello.
 pub fn suite_of(s: TlsSession) -> ?TlsCipherSuite []
-    todo("tls-nv.tlshs.suite_of")
+    if tlssuite.suite_code(s.suite) == 0
+        None
+    else
+        Some(s.suite)
 
 // The peer's certificate chain, once one has arrived and been accepted.
 pub fn peer_chain_of(s: TlsSession) -> [Bytes] []
-    todo("tls-nv.tlshs.peer_chain_of")
+    if s.state == TlsConnected or s.state == TlsClosedState
+        s.chain[:]
+    else
+        []
 
 // Whether the handshake has completed.
 pub fn is_handshake_done(s: TlsSession) -> Bool []
-    todo("tls-nv.tlshs.is_handshake_done")
+    s.state == TlsConnected
 
 // Any NewSessionTickets the server sent after the handshake.
 //
@@ -405,15 +580,53 @@ pub fn is_handshake_done(s: TlsSession) -> Bool []
 // `TlsHandshakeDone` never receives one, which is why they are drained
 // separately rather than reported as a handshake result.
 pub fn tickets_of(s: TlsSession) -> [TlsTicket] []
-    todo("tls-nv.tlshs.tickets_of")
+    s.tickets[:]
 
 // The alert code for a description.
 pub fn alert_code(a: TlsAlert) -> Int []
-    todo("tls-nv.tlshs.alert_code")
+    match a
+        TlsCloseNotify => 0
+        TlsUnexpectedMessage => 10
+        TlsBadRecordMac => 20
+        TlsHandshakeFailure => 40
+        TlsBadCertificate => 42
+        TlsCertificateExpired => 45
+        TlsCertificateUnknown => 46
+        TlsIllegalParameter => 47
+        TlsUnknownCa => 48
+        TlsDecodeError => 50
+        TlsDecryptError => 51
+        TlsProtocolVersion => 70
+        TlsInsufficientSecurity => 71
+        TlsInternalError => 80
+        TlsMissingExtension => 109
+        TlsUnsupportedExtension => 110
+        TlsUnrecognizedName => 112
+        TlsNoApplicationProtocol => 120
+        TlsUnknownAlert(code) => code
 
 // The description an alert code names.
 pub fn alert_of_code(code: Int) -> TlsAlert []
-    todo("tls-nv.tlshs.alert_of_code")
+    match code
+        0 => TlsCloseNotify
+        10 => TlsUnexpectedMessage
+        20 => TlsBadRecordMac
+        40 => TlsHandshakeFailure
+        42 => TlsBadCertificate
+        45 => TlsCertificateExpired
+        46 => TlsCertificateUnknown
+        47 => TlsIllegalParameter
+        48 => TlsUnknownCa
+        50 => TlsDecodeError
+        51 => TlsDecryptError
+        70 => TlsProtocolVersion
+        71 => TlsInsufficientSecurity
+        80 => TlsInternalError
+        109 => TlsMissingExtension
+        110 => TlsUnsupportedExtension
+        112 => TlsUnrecognizedName
+        120 => TlsNoApplicationProtocol
+        _ => TlsUnknownAlert(code)
 
 // Whether an alert ends the connection.
 //
@@ -422,7 +635,45 @@ pub fn alert_of_code(code: Int) -> TlsAlert []
 // exists so a reader of calling code can see that rather than having to
 // know it.
 pub fn is_fatal(a: TlsAlert) -> Bool []
-    todo("tls-nv.tlshs.is_fatal")
+    alert_code(a) != 0
+
+// The alert to send for a fault the state machine refused with.
+pub fn alert_for_fault(f: TlsHsFault) -> TlsAlert []
+    match f
+        TlsHsUnexpectedMessage(_, _) => TlsUnexpectedMessage
+        TlsHsRecordFault(_) => TlsDecodeError
+        TlsHsMsgFault(m) => alert_for_msg(m)
+        TlsHsKeyFault(_) => TlsInternalError
+        TlsHsAeadFault(a) => alert_for_aead(a)
+        TlsHsCertFault(c) => alert_for_cert(c)
+        TlsHsPeerAlert(_) => TlsCloseNotify
+        TlsHsNotOffered(_) => TlsHandshakeFailure
+        TlsHsFinishedMismatch => TlsDecryptError
+        TlsHsNothingPending(_) => TlsInternalError
+        TlsHsChangeCipherSpecTooLate => TlsUnexpectedMessage
+
+fn alert_for_msg(m: TlsMsgFault) -> TlsAlert
+    match m
+        TlsMsgExtensionMissing(_) => TlsMissingExtension
+        TlsMsgExtensionNotAllowed(_) => TlsUnsupportedExtension
+        TlsMsgUnsupportedVersion(_) => TlsProtocolVersion
+        TlsMsgBadValue(_, _) => TlsIllegalParameter
+        TlsMsgDuplicateExtension(_) => TlsIllegalParameter
+        _ => TlsDecodeError
+
+fn alert_for_aead(a: TlsAeadFault) -> TlsAlert
+    match a
+        TlsAeadTagMismatch => TlsBadRecordMac
+        TlsAeadTruncated(_, _) => TlsBadRecordMac
+        _ => TlsInternalError
+
+fn alert_for_cert(c: TlsVerifyFault) -> TlsAlert
+    match c
+        TlsCertExpired(_) => TlsCertificateExpired
+        TlsCertNoTrustAnchor => TlsUnknownCa
+        TlsCertNameMismatch(_) => TlsBadCertificate
+        TlsCertSchemeUnsupported(_) => TlsHandshakeFailure
+        _ => TlsBadCertificate
 
 // What the state machine refused, in one line.
 //
@@ -437,4 +688,808 @@ pub fn is_fatal(a: TlsAlert) -> Bool []
 // ```
 impl Error for TlsHsFault
     fn message(self) -> Str
-        todo("tls-nv.tlshs.TlsHsFault.message")
+        match self
+            TlsHsUnexpectedMessage(saw, at) =>
+                "tls handshake: message type ${tlsmsg.msg_kind_code(saw)} arrived while the state is ${state_name(at)}"
+            TlsHsRecordFault(f) => f.message()
+            TlsHsMsgFault(f) => f.message()
+            TlsHsKeyFault(f) => f.message()
+            TlsHsAeadFault(f) => f.message()
+            TlsHsCertFault(f) => f.message()
+            TlsHsPeerAlert(a) =>
+                "tls handshake: the peer sent alert ${alert_code(a)}"
+            TlsHsNotOffered(what) =>
+                "tls handshake: the peer chose ${what}, which was not offered"
+            TlsHsFinishedMismatch =>
+                "tls handshake: the peer's Finished does not match"
+            TlsHsNothingPending(wanted) =>
+                "tls handshake: nothing is pending, this needs ${wanted}"
+            TlsHsChangeCipherSpecTooLate =>
+                "tls handshake: a ChangeCipherSpec record after the handshake completed"
+
+// The name of a state, for the messages.
+pub fn state_name(st: TlsHsState) -> Str []
+    match st
+        TlsStart => "start"
+        TlsWaitServerHello => "wait-server-hello"
+        TlsWaitSecondServerHello => "wait-second-server-hello"
+        TlsWaitClientHello => "wait-client-hello"
+        TlsWaitSecondClientHello => "wait-second-client-hello"
+        TlsWaitEncryptedExtensions => "wait-encrypted-extensions"
+        TlsWaitCertificate => "wait-certificate"
+        TlsWaitCertificateVerify => "wait-certificate-verify"
+        TlsWaitFinished => "wait-finished"
+        TlsWaitClientFinished => "wait-client-finished"
+        TlsConnected => "connected"
+        TlsClosedState => "closed"
+        TlsFailedState => "failed"
+
+// ── Inside the state machine ────────────────────────────────────────
+//
+// Everything below is private.  A session is changed in place, each step
+// answers `Ok(0)` or the fault it refused with, and `conclude` turns the
+// answer into the `TlsStep` the host sees.
+
+// What the session is waiting on from the host.
+const WANT_NOTHING = 0
+const WANT_KEY_EXCHANGE = 1
+const WANT_CERTIFICATE = 2
+const WANT_SIGNATURE = 3
+const WANT_SIGNATURE_CHECK = 4
+
+fn m_ok<T>(r: Result<T, TlsMsgFault>) -> Result<T, TlsHsFault>
+    match r
+        Ok(v) => Ok(v)
+        Err(e) => Err(TlsHsMsgFault(e))
+
+fn k_ok<T>(r: Result<T, TlsKeyFault>) -> Result<T, TlsHsFault>
+    match r
+        Ok(v) => Ok(v)
+        Err(e) => Err(TlsHsKeyFault(e))
+
+fn r_ok<T>(r: Result<T, TlsRecordFault>) -> Result<T, TlsHsFault>
+    match r
+        Ok(v) => Ok(v)
+        Err(e) => Err(TlsHsRecordFault(e))
+
+fn a_ok<T>(r: Result<T, TlsAeadFault>) -> Result<T, TlsHsFault>
+    match r
+        Ok(v) => Ok(v)
+        Err(e) => Err(TlsHsAeadFault(e))
+
+fn no_keys() -> TlsTrafficKeys
+    TlsTrafficKeys { key: bytes.zeros(0), iv: bytes.zeros(0), sequence: 0 }
+
+fn new_session(role: TlsRole, ccfg: TlsClientConfig, scfg: TlsServerConfig, random: Bytes,
+               shares: [TlsKeyShareEntry]) -> TlsSession
+    TlsSession { role: role, state: TlsStart, suite: TlsUnknownSuite(0),
+                 secrets: tlskey.schedule(HkdfSha256), transcript: tlskey.transcript(HkdfSha256),
+                 read_keys: no_keys(), write_keys: no_keys(),
+                 read_secret: bytes.zeros(0), write_secret: bytes.zeros(0),
+                 reader: tlsrec.reader(), hs_buf: bytes.zeros(0), hs_out: bytes.zeros(0), outgoing: bytes.zeros(0),
+                 plaintext: bytes.zeros(0), chain: [], alpn: "",
+                 read_encrypted: false, write_encrypted: false,
+                 ccfg: ccfg, scfg: scfg, random: bytes.clone(random), shares: shares[:], sent_group: 0,
+                 want: WANT_NOTHING, peer_share: None, pending_sig: None, pending_scheme: None,
+                 sig_check: None, done_signal: false, peer_closed: false, close_sent: false,
+                 hrr_done: false, cert_request: false, session_id: bytes.zeros(0),
+                 hello: None, cookie: None, tickets: [] }
+
+// Answer the host with the session and what it must do next, or mark the
+// session failed and pass the fault on.
+fn conclude(var t: TlsSession, r: Result<Int, TlsHsFault>) -> Result<TlsStep, TlsHsFault>
+    match r
+        Err(e) =>
+            t.state = TlsFailedState
+            t.want = WANT_NOTHING
+            Err(e)
+        Ok(_) => Ok(TlsStep { session: t, action: next_action(var t) })
+
+fn next_action(var t: TlsSession) -> TlsAction
+    if t.want == WANT_KEY_EXCHANGE
+        match t.peer_share
+            Some(e) => TlsPerformKeyExchange(e.group)
+            None => TlsWantMoreBytes(1)
+    elif t.want == WANT_CERTIFICATE
+        TlsCheckCertificate(list.len(t.chain))
+    elif t.want == WANT_SIGNATURE
+        TlsSignTranscript(chosen_scheme(var t))
+    elif t.want == WANT_SIGNATURE_CHECK
+        match t.sig_check
+            Some(c) => TlsCheckSignature(c.scheme)
+            None => TlsWantMoreBytes(1)
+    elif bytes.len(t.outgoing) > 0
+        TlsSendBytes(bytes.len(t.outgoing))
+    elif bytes.len(t.plaintext) > 0
+        TlsDeliverPlaintext(bytes.len(t.plaintext))
+    elif t.done_signal
+        t.done_signal = false
+        TlsHandshakeDone
+    elif t.peer_closed
+        TlsPeerClosed
+    else
+        TlsWantMoreBytes(bytes_wanted(var t))
+
+fn chosen_scheme(var t: TlsSession) -> TlsSigScheme
+    match t.pending_scheme
+        Some(sc) => sc
+        None => TlsUnknownSigScheme(0)
+
+// How many more bytes the record layer needs before it has something.
+fn bytes_wanted(var t: TlsSession) -> Int
+    match tlsrec.take(t.reader)
+        Ok(taken) => match taken.step
+            TlsRecordNeedBytes(n) => n
+            TlsRecordReady(_) => 1
+        Err(_) => 1
+
+fn hash_of_suite(suite: TlsCipherSuite) -> HkdfHash
+    tlssuite.suite_hash(suite) ?? HkdfSha256
+
+// The same transcript, hashed with another hash from here on.  The
+// messages so far are kept whole, so the hash can change when the suite
+// is chosen.
+fn rehash(tr: TlsTranscript, h: HkdfHash) -> TlsTranscript
+    TlsTranscript { hash: h, state: tr.state, length: tr.length }
+
+fn limits_of(var t: TlsSession) -> TlsMsgLimits
+    match t.role
+        TlsClientRole => t.ccfg.msg_limits
+        TlsServerRole => t.scfg.msg_limits
+
+fn unexpected(var t: TlsSession, kind: TlsMsgKind) -> TlsHsFault
+    TlsHsUnexpectedMessage(kind, t.state)
+
+fn code_in(codes: [Int], code: Int) -> Bool
+    list.contains(codes, code)
+
+fn suite_codes(suites: [TlsCipherSuite]) -> [Int]
+    var out: [Int] = []
+    for su in suites
+        list.push(out, tlssuite.suite_code(su))
+    out
+
+fn group_codes(groups: [TlsNamedGroup]) -> [Int]
+    var out: [Int] = []
+    for g in groups
+        list.push(out, tlsmsg.group_code(g))
+    out
+
+fn scheme_codes(schemes: [TlsSigScheme]) -> [Int]
+    var out: [Int] = []
+    for sc in schemes
+        list.push(out, tlsmsg.scheme_code(sc))
+    out
+
+// ── Writing records ─────────────────────────────────────────────────
+
+// Queue `body` as records of one content type: sealed when the write
+// keys are in, in the clear before.
+fn emit(var t: TlsSession, kind: TlsContentKind, body: Bytes) -> Result<Int, TlsHsFault>
+    var at = 0
+    var first = true
+    while first or at < bytes.len(body)
+        first = false
+        var n = bytes.len(body) - at
+        if n > tlsrec.TLS_PLAINTEXT_MAX
+            n = tlsrec.TLS_PLAINTEXT_MAX
+        let frag = bytes.slice(body, at, at + n)
+        if t.write_encrypted
+            seal_one(var t, kind, frag)!
+        else
+            t.outgoing = t.outgoing + tlssuite.record_aad(tlsrec.kind_code(kind), n) + frag
+        at = at + n
+    Ok(0)
+
+fn seal_one(var t: TlsSession, kind: TlsContentKind, frag: Bytes) -> Result<Int, TlsHsFault>
+    let inner = frag + bytes.u8(tlsrec.kind_code(kind))
+    let ct_len = bytes.len(inner) + tlssuite.suite_tag_bytes(t.suite)
+    let aad = tlssuite.record_aad(23, ct_len)
+    var c = bytes.cursor_be(bytes.zeros(ct_len))
+    a_ok(tlssuite.seal_into(t.suite, t.write_keys.key, t.write_keys.iv, t.write_keys.sequence,
+                            aad, inner, var c))!
+    t.outgoing = t.outgoing + aad + c.finish()
+    t.write_keys = TlsTrafficKeys { key: t.write_keys.key, iv: t.write_keys.iv,
+                                    sequence: t.write_keys.sequence + 1 }
+    Ok(0)
+
+// Add a handshake message to the transcript and hold it for the next
+// flush.  Messages that travel together go in one record, the way
+// RFC 8448's traces do.
+fn queue_hs(var t: TlsSession, msg: Bytes) -> Result<Int, TlsHsFault>
+    t.hs_out = t.hs_out + msg
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    Ok(0)
+
+// Write what `queue_hs` holds as records.
+fn flush_hs(var t: TlsSession) -> Result<Int, TlsHsFault>
+    let held = t.hs_out
+    t.hs_out = bytes.zeros(0)
+    if bytes.len(held) == 0
+        Ok(0)
+    else
+        emit(var t, TlsHandshakeContent, held)
+
+// Queue one handshake message and write it at once.
+fn send_hs(var t: TlsSession, msg: Bytes) -> Result<Int, TlsHsFault>
+    queue_hs(var t, msg)!
+    flush_hs(var t)
+
+fn send_alert(var t: TlsSession, a: TlsAlert) -> Result<Int, TlsHsFault>
+    let level = if a == TlsCloseNotify then 1 else 2
+    emit(var t, TlsAlertContent, bytes.u8(level) + bytes.u8(alert_code(a)))
+
+// ── Reading records ─────────────────────────────────────────────────
+
+fn feed_inner(var t: TlsSession, chunk: Bytes) -> Result<Int, TlsHsFault>
+    if t.state == TlsFailedState or t.state == TlsClosedState
+        return Err(TlsHsNothingPending("a session that has not ended"))
+    t.reader = r_ok(tlsrec.feed(t.reader, chunk))!
+    pump(var t)
+
+// Work through the buffered handshake bytes and then the buffered
+// records until the session needs the host or more bytes.
+fn pump(var t: TlsSession) -> Result<Int, TlsHsFault>
+    process_messages(var t)!
+    var go = true
+    while go and t.want == WANT_NOTHING and not t.peer_closed and t.state != TlsFailedState
+        let taken = r_ok(tlsrec.take(t.reader))!
+        match taken.step
+            TlsRecordNeedBytes(_) => go = false
+            TlsRecordReady(head) =>
+                let frag = tlsrec.fragment_of(taken.reader, head)
+                t.reader = taken.reader
+                on_record(var t, head, frag)!
+                process_messages(var t)!
+    Ok(0)
+
+fn on_record(var t: TlsSession, head: TlsRecordHead, frag: Bytes) -> Result<Int, TlsHsFault>
+    let code = tlsrec.kind_code(head.kind)
+    if code == 20
+        if t.state == TlsConnected
+            Err(TlsHsChangeCipherSpecTooLate)
+        elif frag != bytes.u8(1)
+            Err(unexpected(var t, TlsUnknownMsgKind(20)))
+        else
+            Ok(0)
+    elif t.read_encrypted
+        if code != 23
+            Err(unexpected(var t, TlsUnknownMsgKind(code)))
+        else
+            let plain = open_record(var t, frag)!
+            let kind = r_ok(tlsrec.inner_kind(plain))!
+            let n = r_ok(tlsrec.inner_len(plain))!
+            deliver(var t, kind, bytes.slice(plain, 0, n))
+    else
+        deliver(var t, head.kind, frag)
+
+fn open_record(var t: TlsSession, frag: Bytes) -> Result<Bytes, TlsHsFault>
+    let tag = tlssuite.suite_tag_bytes(t.suite)
+    let aad = tlssuite.record_aad(23, bytes.len(frag))
+    var room = bytes.len(frag) - tag
+    if room < 0
+        room = 0
+    var c = bytes.cursor_be(bytes.zeros(room))
+    a_ok(tlssuite.open_into(t.suite, t.read_keys.key, t.read_keys.iv, t.read_keys.sequence,
+                            aad, frag, var c))!
+    t.read_keys = TlsTrafficKeys { key: t.read_keys.key, iv: t.read_keys.iv,
+                                   sequence: t.read_keys.sequence + 1 }
+    Ok(c.finish())
+
+fn deliver(var t: TlsSession, kind: TlsContentKind, content: Bytes) -> Result<Int, TlsHsFault>
+    match kind
+        TlsHandshakeContent =>
+            t.hs_buf = t.hs_buf + content
+            Ok(0)
+        TlsAlertContent => on_alert(var t, content)
+        TlsAppDataContent =>
+            if t.state == TlsConnected
+                t.plaintext = t.plaintext + content
+                Ok(0)
+            else
+                Err(unexpected(var t, TlsUnknownMsgKind(23)))
+        TlsChangeCipherSpec => Err(unexpected(var t, TlsUnknownMsgKind(20)))
+        TlsUnknownContent(c) => Err(unexpected(var t, TlsUnknownMsgKind(c)))
+
+fn on_alert(var t: TlsSession, content: Bytes) -> Result<Int, TlsHsFault>
+    if bytes.len(content) != 2
+        return Err(TlsHsMsgFault(TlsMsgBadValue("alert length", bytes.len(content))))
+    let a = alert_of_code(bytes.byte_at(content, 1) ?? 0)
+    if a == TlsCloseNotify and t.state == TlsConnected
+        t.peer_closed = true
+        Ok(0)
+    else
+        Err(TlsHsPeerAlert(a))
+
+// Take whole handshake messages out of the buffer and act on them.
+fn process_messages(var t: TlsSession) -> Result<Int, TlsHsFault>
+    var go = true
+    while go and t.want == WANT_NOTHING and bytes.len(t.hs_buf) >= 4 and t.state != TlsFailedState
+        let head = m_ok(tlsmsg.msg_head_at(t.hs_buf, 0, limits_of(var t)))!
+        let (kind, n) = head
+        if bytes.len(t.hs_buf) < 4 + n
+            go = false
+        else
+            let msg = bytes.slice(t.hs_buf, 0, 4 + n)
+            let body = bytes.slice(t.hs_buf, 4, 4 + n)
+            t.hs_buf = bytes.slice(t.hs_buf, 4 + n, bytes.len(t.hs_buf))
+            on_message(var t, kind, body, msg)!
+    Ok(0)
+
+fn on_message(var t: TlsSession, kind: TlsMsgKind, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let code = tlsmsg.msg_kind_code(kind)
+    match t.state
+        TlsWaitServerHello =>
+            if code == 2 then client_server_hello(var t, body, msg, false) else Err(unexpected(var t, kind))
+        TlsWaitSecondServerHello =>
+            if code == 2 then client_server_hello(var t, body, msg, true) else Err(unexpected(var t, kind))
+        TlsWaitEncryptedExtensions =>
+            if code == 8 then client_encrypted_extensions(var t, body, msg) else Err(unexpected(var t, kind))
+        TlsWaitCertificate =>
+            if code == 11
+                client_certificate(var t, body, msg)
+            elif code == 13
+                t.cert_request = true
+                t.transcript = tlskey.transcript_update(t.transcript, msg)
+                Ok(0)
+            else
+                Err(unexpected(var t, kind))
+        TlsWaitCertificateVerify =>
+            if code == 15 then client_certificate_verify(var t, body, msg) else Err(unexpected(var t, kind))
+        TlsWaitFinished =>
+            if code == 20 then client_finished(var t, body, msg) else Err(unexpected(var t, kind))
+        TlsWaitClientHello =>
+            if code == 1 then server_client_hello(var t, body, msg, false) else Err(unexpected(var t, kind))
+        TlsWaitSecondClientHello =>
+            if code == 1 then server_client_hello(var t, body, msg, true) else Err(unexpected(var t, kind))
+        TlsWaitClientFinished =>
+            if code == 20 then server_finished(var t, body, msg) else Err(unexpected(var t, kind))
+        TlsConnected => post_handshake(var t, code, kind, body)
+        _ => Err(unexpected(var t, kind))
+
+// ── The client ──────────────────────────────────────────────────────
+
+fn start_client(var t: TlsSession) -> Result<Int, TlsHsFault>
+    if list.len(t.shares) == 0
+        return Err(TlsHsNotOffered("a key share"))
+    let share = t.shares[0]
+    t.sent_group = tlsmsg.group_code(share.group)
+    let ch = build_client_hello(var t, share, None)!
+    t.transcript = tlskey.transcript_update(tlskey.transcript(HkdfSha256), ch)
+    emit(var t, TlsHandshakeContent, ch)!
+    t.state = TlsWaitServerHello
+    Ok(0)
+
+fn available_suites(suites: [TlsCipherSuite]) -> [TlsCipherSuite]
+    var out: [TlsCipherSuite] = []
+    for su in suites
+        if tlssuite.suite_is_available(su)
+            list.push(out, su)
+    out
+
+fn available_groups(groups: [TlsNamedGroup]) -> [TlsNamedGroup]
+    var out: [TlsNamedGroup] = []
+    for g in groups
+        if tlsmsg.group_is_available(g)
+            list.push(out, g)
+    out
+
+fn build_client_hello(var t: TlsSession, share: TlsKeyShareEntry,
+                      cookie: ?Bytes) -> Result<Bytes, TlsHsFault>
+    let cfg = t.ccfg
+    let suites = available_suites(cfg.suites)
+    let groups = available_groups(cfg.groups)
+    if list.len(suites) == 0
+        return Err(TlsHsNotOffered("a cipher suite"))
+    if list.len(groups) == 0
+        return Err(TlsHsNotOffered("a key exchange group"))
+    var exts: [TlsExtension] = []
+    if cfg.server_name != ""
+        list.push(exts, m_ok(tlsmsg.server_name_extension(cfg.server_name))!)
+    list.push(exts, m_ok(tlsmsg.supported_versions_extension(TlsClientRole))!)
+    list.push(exts, m_ok(tlsmsg.supported_groups_extension(groups))!)
+    list.push(exts, m_ok(tlsmsg.signature_algorithms_extension(cfg.schemes))!)
+    if list.len(cfg.alpn) > 0
+        list.push(exts, m_ok(tlsmsg.alpn_extension(cfg.alpn))!)
+    list.push(exts, m_ok(tlsmsg.key_share_extension([share]))!)
+    list.push(exts, tlsmsg.psk_modes_extension())
+    match cookie
+        Some(c) => list.push(exts, TlsExtension { kind: TlsUnknownExt(44), body: c })
+        None => list.push(exts, tlsmsg.psk_modes_extension())
+    let ch = m_ok(tlsmsg.lift_client_hello(t.random, t.session_id, suites, exts, cfg.msg_limits))!
+    m_ok(tlsmsg.write_client_hello(ch))
+
+fn client_server_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool) -> Result<Int, TlsHsFault>
+    let sh = m_ok(tlsmsg.parse_server_hello(body, t.ccfg.msg_limits))!
+    m_ok(tlsmsg.selected_version(sh))!
+    if sh.legacy_session_id_echo != t.session_id
+        return Err(TlsHsNotOffered("a session id echo"))
+    let offered = suite_codes(available_suites(t.ccfg.suites))
+    if not code_in(offered, tlssuite.suite_code(sh.suite))
+        return Err(TlsHsNotOffered("a cipher suite"))
+    let h = hash_of_suite(sh.suite)
+    if tlsmsg.is_hello_retry_request(sh)
+        if second
+            return Err(unexpected(var t, TlsServerHelloKind))
+        return client_retry(var t, sh, msg, h)
+    t.suite = sh.suite
+    t.transcript = tlskey.transcript_update(rehash(t.transcript, h), msg)
+    let share = match sh.key_share
+        Some(e) => e
+        None => return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
+    if tlsmsg.group_code(share.group) != t.sent_group
+        return Err(TlsHsNotOffered("a key share group"))
+    if bytes.len(share.key_exchange) != tlsmsg.group_key_bytes(share.group)
+        return Err(TlsHsMsgFault(TlsMsgBadValue("key share length", bytes.len(share.key_exchange))))
+    if sh.selected_psk != None
+        return Err(TlsHsNotOffered("a pre-shared key"))
+    t.peer_share = Some(share)
+    t.want = WANT_KEY_EXCHANGE
+    Ok(0)
+
+// A HelloRetryRequest: rewrite the transcript, and send a second
+// ClientHello with a share for the group the server asked for.
+fn client_retry(var t: TlsSession, sh: TlsServerHello, msg: Bytes, h: HkdfHash) -> Result<Int, TlsHsFault>
+    let group = match sh.retry_group
+        Some(g) => g
+        None => return Err(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt)))
+    let code = tlsmsg.group_code(group)
+    if code == t.sent_group
+        return Err(TlsHsNotOffered("a group already sent"))
+    if not code_in(group_codes(available_groups(t.ccfg.groups)), code)
+        return Err(TlsHsNotOffered("a retry group"))
+    var found: ?TlsKeyShareEntry = None
+    for e in t.shares
+        if tlsmsg.group_code(e.group) == code and found == None
+            found = Some(e)
+    let share = match found
+        Some(e) => e
+        None => return Err(TlsHsNotOffered("a key share for the requested group"))
+    var cookie: ?Bytes = None
+    match tlsmsg.extension_by_kind(sh.extensions, TlsUnknownExt(44))
+        Some(e) => cookie = Some(e.body)
+        None => cookie = None
+    t.suite = sh.suite
+    let replaced = k_ok(tlskey.transcript_replace(rehash(t.transcript, h)))!
+    t.transcript = tlskey.transcript_update(replaced, msg)
+    let ch2 = build_client_hello(var t, share, cookie)!
+    t.transcript = tlskey.transcript_update(t.transcript, ch2)
+    emit(var t, TlsHandshakeContent, ch2)!
+    t.sent_group = code
+    t.hrr_done = true
+    t.state = TlsWaitSecondServerHello
+    Ok(0)
+
+fn client_encrypted_extensions(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let exts = m_ok(tlsmsg.parse_encrypted_extensions(body, t.ccfg.msg_limits))!
+    match tlsmsg.extension_by_kind(exts, TlsAlpnExt)
+        None => t.alpn = ""
+        Some(e) =>
+            let names = m_ok(tlsmsg.alpn_names(e.body))!
+            if list.len(names) != 1 or not list.contains(t.ccfg.alpn, names[0])
+                return Err(TlsHsNotOffered("an application protocol"))
+            t.alpn = names[0]
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    t.state = TlsWaitCertificate
+    Ok(0)
+
+fn client_certificate(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let cert = m_ok(tlsmsg.parse_certificate(body, t.ccfg.msg_limits))!
+    if bytes.len(cert.request_context) != 0
+        return Err(TlsHsMsgFault(TlsMsgBadValue("certificate_request_context length", bytes.len(cert.request_context))))
+    if list.len(cert.entries) == 0
+        return Err(TlsHsMsgFault(TlsMsgBadValue("certificate_list length", 0)))
+    var chain: [Bytes] = []
+    for e in cert.entries
+        list.push(chain, bytes.clone(e.cert))
+    t.chain = chain
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    t.want = WANT_CERTIFICATE
+    Ok(0)
+
+fn client_certificate_verify(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let cv = m_ok(tlsmsg.parse_certificate_verify(body, t.ccfg.msg_limits))!
+    if not code_in(scheme_codes(t.ccfg.schemes), tlsmsg.scheme_code(cv.scheme))
+        return Err(TlsHsNotOffered("a signature scheme"))
+    let n = hkdf.hash_len(t.transcript.hash)
+    let th = k_ok(tlskey.transcript_hash(t.transcript, bytes.zeros(n)))!
+    t.sig_check = Some(TlsSignatureCheck { signer: TlsServerRole, scheme: cv.scheme,
+                                           transcript_hash: th, signature: cv.signature })
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    t.want = WANT_SIGNATURE_CHECK
+    Ok(0)
+
+fn client_finished(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let h = t.transcript.hash
+    let n = hkdf.hash_len(h)
+    let got = m_ok(tlsmsg.parse_finished(body, n))!
+    let ssec = k_ok(tlskey.handshake_secret_of(t.secrets, TlsServerRole))!
+    let fk = k_ok(tlskey.finished_key(h, ssec, bytes.zeros(n)))!
+    let want = k_ok(tlskey.finished_verify(h, fk, t.transcript, bytes.zeros(n)))!
+    if not tlskey.finished_matches(want, got)
+        return Err(TlsHsFinishedMismatch)
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    t.secrets = k_ok(tlskey.advance_to_application(t.secrets, t.transcript))!
+    if t.cert_request
+        let empty = m_ok(tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(0), entries: [] }))!
+        queue_hs(var t, empty)!
+    let csec = k_ok(tlskey.handshake_secret_of(t.secrets, TlsClientRole))!
+    let ck = k_ok(tlskey.finished_key(h, csec, bytes.zeros(n)))!
+    let mine = k_ok(tlskey.finished_verify(h, ck, t.transcript, bytes.zeros(n)))!
+    queue_hs(var t, m_ok(tlsmsg.write_finished(mine))!)!
+    flush_hs(var t)!
+    install_application_keys(var t)!
+    t.state = TlsConnected
+    t.done_signal = true
+    Ok(0)
+
+// Switch to the application traffic keys: the client's write and the
+// server's read for a client, the reverse for a server.
+fn install_application_keys(var t: TlsSession) -> Result<Int, TlsHsFault>
+    let h = t.transcript.hash
+    let cap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsClientRole))!
+    let sap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsServerRole))!
+    let ck = k_ok(tlskey.traffic_keys(h, cap, t.suite))!
+    let sk = k_ok(tlskey.traffic_keys(h, sap, t.suite))!
+    match t.role
+        TlsClientRole =>
+            t.write_secret = bytes.clone(cap)
+            t.write_keys = ck
+            t.read_secret = bytes.clone(sap)
+            t.read_keys = sk
+        TlsServerRole =>
+            t.write_secret = bytes.clone(sap)
+            t.write_keys = sk
+            t.read_secret = bytes.clone(cap)
+            t.read_keys = ck
+    Ok(0)
+
+// ── The key exchange and the host's other answers ───────────────────
+
+fn secret_inner(var t: TlsSession, shared: Bytes) -> Result<Int, TlsHsFault>
+    if t.want != WANT_KEY_EXCHANGE
+        return Err(TlsHsNothingPending("a shared secret"))
+    t.want = WANT_NOTHING
+    let isServer = t.role == TlsServerRole
+    if isServer
+        send_server_hello(var t)!
+    let h = hash_of_suite(t.suite)
+    var sec = tlskey.schedule(h)
+    sec = k_ok(tlskey.without_psk(sec))!
+    sec = k_ok(tlskey.with_shared_secret(sec, shared))!
+    sec = k_ok(tlskey.advance_to_handshake(sec, t.transcript))!
+    t.secrets = sec
+    let csec = k_ok(tlskey.handshake_secret_of(sec, TlsClientRole))!
+    let ssec = k_ok(tlskey.handshake_secret_of(sec, TlsServerRole))!
+    let ck = k_ok(tlskey.traffic_keys(h, csec, t.suite))!
+    let sk = k_ok(tlskey.traffic_keys(h, ssec, t.suite))!
+    t.read_encrypted = true
+    t.write_encrypted = true
+    if isServer
+        t.read_secret = bytes.clone(csec)
+        t.read_keys = ck
+        t.write_secret = bytes.clone(ssec)
+        t.write_keys = sk
+        send_server_flight(var t)!
+    else
+        t.read_secret = bytes.clone(ssec)
+        t.read_keys = sk
+        t.write_secret = bytes.clone(csec)
+        t.write_keys = ck
+        t.state = TlsWaitEncryptedExtensions
+    pump(var t)
+
+fn verdict_inner(var t: TlsSession, which: Int, fault: ?TlsVerifyFault) -> Result<Int, TlsHsFault>
+    if t.want != which
+        return Err(TlsHsNothingPending("a certificate verdict"))
+    t.want = WANT_NOTHING
+    match fault
+        Some(f) => Err(TlsHsCertFault(f))
+        None =>
+            if which == WANT_CERTIFICATE
+                t.state = TlsWaitCertificateVerify
+            else
+                t.state = TlsWaitFinished
+                t.sig_check = None
+            pump(var t)
+
+fn post_handshake(var t: TlsSession, code: Int, kind: TlsMsgKind, body: Bytes) -> Result<Int, TlsHsFault>
+    if code == 4 and t.role == TlsClientRole
+        let tk = m_ok(tlsmsg.parse_ticket(body, t.ccfg.msg_limits))!
+        if t.ccfg.keep_tickets
+            list.push(t.tickets, tk)
+        Ok(0)
+    elif code == 24
+        let reply = m_ok(tlsmsg.parse_key_update(body))!
+        let h = t.transcript.hash
+        let ns = k_ok(tlskey.update_traffic_secret(h, t.read_secret, bytes.zeros(hkdf.hash_len(h))))!
+        t.read_secret = bytes.clone(ns)
+        t.read_keys = k_ok(tlskey.traffic_keys(h, ns, t.suite))!
+        if reply
+            send_key_update(var t, false)!
+        Ok(0)
+    else
+        Err(unexpected(var t, kind))
+
+// Send a KeyUpdate under the current write key, then ratchet the key.
+fn send_key_update(var t: TlsSession, ask_peer: Bool) -> Result<Int, TlsHsFault>
+    let msg = m_ok(tlsmsg.write_key_update(ask_peer))!
+    emit(var t, TlsHandshakeContent, msg)!
+    let h = t.transcript.hash
+    let ns = k_ok(tlskey.update_traffic_secret(h, t.write_secret, bytes.zeros(hkdf.hash_len(h))))!
+    t.write_secret = bytes.clone(ns)
+    t.write_keys = k_ok(tlskey.traffic_keys(h, ns, t.suite))!
+    Ok(0)
+
+fn key_update_inner(var t: TlsSession, ask_peer: Bool) -> Result<Int, TlsHsFault>
+    send_key_update(var t, ask_peer)
+
+// ── The server ──────────────────────────────────────────────────────
+
+fn start_server(var t: TlsSession) -> Result<Int, TlsHsFault>
+    if t.scfg.request_client_auth
+        return Err(TlsHsNotOffered("client authentication"))
+    if list.len(t.scfg.chain) == 0
+        return Err(TlsHsNotOffered("a certificate chain"))
+    t.state = TlsWaitClientHello
+    Ok(0)
+
+fn our_share(var t: TlsSession, code: Int) -> ?TlsKeyShareEntry
+    var found: ?TlsKeyShareEntry = None
+    for e in t.shares
+        if tlsmsg.group_code(e.group) == code and found == None
+            found = Some(e)
+    found
+
+fn server_client_hello(var t: TlsSession, body: Bytes, msg: Bytes, second: Bool) -> Result<Int, TlsHsFault>
+    let cfg = t.scfg
+    let ch = m_ok(tlsmsg.parse_client_hello(body, cfg.msg_limits))!
+    if not tlsmsg.offers_tls13(ch)
+        return Err(TlsHsMsgFault(TlsMsgUnsupportedVersion(0x0303)))
+    let offered = suite_codes(ch.suites)
+    var suite: ?TlsCipherSuite = None
+    for su in cfg.suites
+        if tlssuite.suite_is_available(su) and code_in(offered, tlssuite.suite_code(su)) and suite == None
+            suite = Some(su)
+    let chosen = match suite
+        Some(su) => su
+        None => return Err(TlsHsNotOffered("a common cipher suite"))
+    if second and tlssuite.suite_code(chosen) != tlssuite.suite_code(t.suite)
+        return Err(TlsHsNotOffered("the cipher suite of the first hello"))
+    let supported = scheme_codes(cfg.schemes)
+    var scheme: ?TlsSigScheme = None
+    for sc in ch.schemes
+        if code_in(supported, tlsmsg.scheme_code(sc)) and scheme == None
+            scheme = Some(sc)
+    let signing = match scheme
+        Some(sc) => sc
+        None => return Err(TlsHsNotOffered("a common signature scheme"))
+    var alpn = ""
+    if list.len(cfg.alpn) > 0 and list.len(ch.alpn) > 0
+        match tlsmsg.alpn_pick(ch.alpn, cfg.alpn)
+            Some(p) => alpn = p
+            None => return Err(TlsHsNotOffered("an application protocol"))
+    let h = hash_of_suite(chosen)
+    let ours = group_codes(available_groups(cfg.groups))
+    var share: ?TlsKeyShareEntry = None
+    for e in ch.key_shares
+        let code = tlsmsg.group_code(e.group)
+        if code_in(ours, code) and our_share(var t, code) != None
+            and bytes.len(e.key_exchange) == tlsmsg.group_key_bytes(e.group) and share == None
+            share = Some(e)
+    t.suite = chosen
+    t.session_id = bytes.clone(ch.legacy_session_id)
+    t.transcript = tlskey.transcript_update(rehash(t.transcript, h), msg)
+    match share
+        None =>
+            if second
+                return Err(TlsHsNotOffered("a key share group"))
+            return server_retry(var t, ch, h)
+        Some(e) =>
+            if second and tlsmsg.group_code(e.group) != t.sent_group
+                return Err(TlsHsNotOffered("the group of the retry"))
+            t.sent_group = tlsmsg.group_code(e.group)
+            t.hello = Some(ch)
+            t.pending_scheme = Some(signing)
+            t.alpn = alpn
+            t.peer_share = Some(e)
+            t.want = WANT_KEY_EXCHANGE
+            Ok(0)
+
+// No share in a group this server takes: ask for one.
+fn server_retry(var t: TlsSession, ch: TlsClientHello, h: HkdfHash) -> Result<Int, TlsHsFault>
+    let theirs = group_codes(ch.groups)
+    var pick: ?TlsNamedGroup = None
+    for g in available_groups(t.scfg.groups)
+        if code_in(theirs, tlsmsg.group_code(g)) and our_share(var t, tlsmsg.group_code(g)) != None and pick == None
+            pick = Some(g)
+    let group = match pick
+        Some(g) => g
+        None => return Err(TlsHsNotOffered("a common key exchange group"))
+    let replaced = k_ok(tlskey.transcript_replace(t.transcript))!
+    let sv = m_ok(tlsmsg.supported_versions_extension(TlsServerRole))!
+    let hrr = m_ok(tlsmsg.lift_server_hello(tlsmsg.hello_retry_random(), t.session_id, t.suite,
+                                            [sv, tlsmsg.retry_key_share_extension(group)]))!
+    let wire = m_ok(tlsmsg.write_server_hello(hrr))!
+    t.transcript = tlskey.transcript_update(replaced, wire)
+    emit(var t, TlsHandshakeContent, wire)!
+    send_compat_ccs(var t)!
+    t.sent_group = tlsmsg.group_code(group)
+    t.hrr_done = true
+    t.state = TlsWaitSecondClientHello
+    Ok(0)
+
+// A client that sent a session id is behind a middlebox that wants to
+// see a ChangeCipherSpec (RFC 8446 appendix D.4).
+fn send_compat_ccs(var t: TlsSession) -> Result<Int, TlsHsFault>
+    if bytes.len(t.session_id) > 0
+        emit(var t, TlsChangeCipherSpec, bytes.u8(1))
+    else
+        Ok(0)
+
+fn send_server_hello(var t: TlsSession) -> Result<Int, TlsHsFault>
+    let share = match our_share(var t, t.sent_group)
+        Some(e) => e
+        None => return Err(TlsHsNotOffered("a key share of ours"))
+    let ks = m_ok(tlsmsg.server_key_share_extension(share))!
+    let sv = m_ok(tlsmsg.supported_versions_extension(TlsServerRole))!
+    let sh = m_ok(tlsmsg.lift_server_hello(t.random, t.session_id, t.suite, [ks, sv]))!
+    send_hs(var t, m_ok(tlsmsg.write_server_hello(sh))!)!
+    send_compat_ccs(var t)
+
+// EncryptedExtensions and Certificate, then ask the host to sign.
+fn send_server_flight(var t: TlsSession) -> Result<Int, TlsHsFault>
+    var exts: [TlsExtension] = []
+    for e in t.scfg.ee_extensions
+        list.push(exts, e)
+    if t.alpn != ""
+        list.push(exts, m_ok(tlsmsg.alpn_extension([t.alpn]))!)
+    queue_hs(var t, m_ok(tlsmsg.write_encrypted_extensions(exts))!)!
+    var entries: [TlsCertEntry] = []
+    for c in t.scfg.chain
+        list.push(entries, TlsCertEntry { cert: c, extensions: [] })
+    queue_hs(var t, m_ok(tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(0), entries: entries }))!)!
+    let n = hkdf.hash_len(t.transcript.hash)
+    let th = k_ok(tlskey.transcript_hash(t.transcript, bytes.zeros(n)))!
+    t.pending_sig = Some(tlsmsg.verify_context(TlsServerRole, th))
+    t.want = WANT_SIGNATURE
+    Ok(0)
+
+fn signature_inner(var t: TlsSession, signature: Bytes) -> Result<Int, TlsHsFault>
+    if t.want != WANT_SIGNATURE
+        return Err(TlsHsNothingPending("a signature"))
+    t.want = WANT_NOTHING
+    t.pending_sig = None
+    let h = t.transcript.hash
+    let n = hkdf.hash_len(h)
+    queue_hs(var t, m_ok(tlsmsg.write_certificate_verify(TlsCertVerifyMsg { scheme: chosen_scheme(var t), signature: signature }))!)!
+    let ssec = k_ok(tlskey.handshake_secret_of(t.secrets, TlsServerRole))!
+    let fk = k_ok(tlskey.finished_key(h, ssec, bytes.zeros(n)))!
+    let mine = k_ok(tlskey.finished_verify(h, fk, t.transcript, bytes.zeros(n)))!
+    queue_hs(var t, m_ok(tlsmsg.write_finished(mine))!)!
+    flush_hs(var t)!
+    t.secrets = k_ok(tlskey.advance_to_application(t.secrets, t.transcript))!
+    // The server writes with its application keys from here, and reads
+    // the client's Finished under the client's handshake keys.
+    let sap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsServerRole))!
+    t.write_secret = bytes.clone(sap)
+    t.write_keys = k_ok(tlskey.traffic_keys(h, sap, t.suite))!
+    t.state = TlsWaitClientFinished
+    pump(var t)
+
+fn server_finished(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, TlsHsFault>
+    let h = t.transcript.hash
+    let n = hkdf.hash_len(h)
+    let got = m_ok(tlsmsg.parse_finished(body, n))!
+    let csec = k_ok(tlskey.handshake_secret_of(t.secrets, TlsClientRole))!
+    let fk = k_ok(tlskey.finished_key(h, csec, bytes.zeros(n)))!
+    let want = k_ok(tlskey.finished_verify(h, fk, t.transcript, bytes.zeros(n)))!
+    if not tlskey.finished_matches(want, got)
+        return Err(TlsHsFinishedMismatch)
+    t.transcript = tlskey.transcript_update(t.transcript, msg)
+    let cap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsClientRole))!
+    t.read_secret = bytes.clone(cap)
+    t.read_keys = k_ok(tlskey.traffic_keys(h, cap, t.suite))!
+    t.state = TlsConnected
+    t.done_signal = true
+    Ok(0)

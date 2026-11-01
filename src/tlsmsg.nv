@@ -610,6 +610,11 @@ fn protocols_of(body: Bytes, limits: TlsMsgLimits) -> Result<[Str], TlsMsgFault>
         at = next
     Ok(out)
 
+// The protocol names an ALPN extension body holds, as an endpoint
+// reads them (a ServerHello's EncryptedExtensions carries one).
+pub fn alpn_names(body: Bytes) -> Result<[Str], TlsMsgFault> []
+    protocols_of(body, default_limits())
+
 // A single key share entry at `at`: the entry and the offset after it.
 fn rd_share(b: Bytes, at: Int) -> Result<(TlsKeyShareEntry, Int), TlsMsgFault>
     let code = rd_u16(b, at)!
