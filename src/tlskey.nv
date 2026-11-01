@@ -46,6 +46,8 @@
 // its peer will not reproduce.
 
 use tlssuite
+use tlsmsg
+use hkdf
 
 // Every label prefix RFC 8446 puts in front of a derivation.
 pub const TLS_LABEL_PREFIX = "tls13 "

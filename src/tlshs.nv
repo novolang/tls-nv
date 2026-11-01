@@ -52,6 +52,10 @@
 // paragraph.  The README says what it would take to add it.
 
 use tlscert
+use tlssuite
+use tlsmsg
+use tlskey
+use tlsrec
 
 // What a client offers and what it will accept.
 pub struct TlsClientConfig

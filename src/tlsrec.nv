@@ -1,8 +1,6 @@
 // tlsrec.nv — the TLS 1.3 record layer: five header bytes, and the two
 // places a record says something other than what it appears to say.
 //
-// Every body here is a `todo()`; the signatures are the design.
-//
 // THIS MODULE IS `core`-SHAPED INSIDE A `host` PACKAGE.  Every row is
 // `[]`, nothing is read and nothing is written, and the README argues
 // the `tls-core-nv` row this module would move to.
@@ -42,6 +40,8 @@
 // alert.  An implementation that answered "zero-length application
 // data" would give a peer a free way to spin a reader that treats a
 // zero-length read as end of stream.
+
+use std.bytes
 
 // The number of bytes in a record header: type, legacy version, length.
 pub const TLS_RECORD_HEADER_BYTES = 5
@@ -90,12 +90,18 @@ pub struct TlsRecordHead
     // read from.
     fragment_at: Int
 
-// What a reader has, when it does not yet have a whole record.
+// What `take` found: not enough bytes yet, or a whole record.
 pub enum TlsRecordStep
     // More bytes are needed, and at least this many.
     TlsRecordNeedBytes(least: Int)
     // A whole record is available.
     TlsRecordReady(head: TlsRecordHead)
+
+// What `take` answers: the reader moved past the record when there was
+// one, and which of the two cases it was.
+pub struct TlsRecordTake
+    reader: TlsRecordReader
+    step: TlsRecordStep
 
 // The reader between "some bytes turned up" and "here is a record".
 //
@@ -135,7 +141,12 @@ pub enum TlsRecordFault
 //     println("${tlsrec.TLS_RECORD_HEADER_BYTES}")
 // ```
 pub fn kind_code(k: TlsContentKind) -> Int []
-    todo("tls-nv.tlsrec.kind_code")
+    match k
+        TlsChangeCipherSpec => 20
+        TlsAlertContent => 21
+        TlsHandshakeContent => 22
+        TlsAppDataContent => 23
+        TlsUnknownContent(code) => code
 
 // The content type a header number names.
 //
@@ -150,11 +161,16 @@ pub fn kind_code(k: TlsContentKind) -> Int []
 //     println("${tlsrec.TLS_PLAINTEXT_MAX}")
 // ```
 pub fn kind_of_code(code: Int) -> TlsContentKind []
-    todo("tls-nv.tlsrec.kind_of_code")
+    match code
+        20 => TlsChangeCipherSpec
+        21 => TlsAlertContent
+        22 => TlsHandshakeContent
+        23 => TlsAppDataContent
+        _ => TlsUnknownContent(code)
 
 // A reader with the wire ceiling, `TLS_CIPHERTEXT_MAX`.
 pub fn reader() -> TlsRecordReader []
-    todo("tls-nv.tlsrec.reader")
+    reader_with(TLS_CIPHERTEXT_MAX)
 
 // A reader with a smaller ceiling, for a caller that will not accept
 // maximal records — a device with a 4 KiB buffer, for instance.
@@ -162,26 +178,63 @@ pub fn reader() -> TlsRecordReader []
 // The ceiling is a refusal and not a truncation: a record larger than
 // it answers `TlsRecordOverLong` carrying both numbers.
 pub fn reader_with(limit: Int) -> TlsRecordReader []
-    todo("tls-nv.tlsrec.reader_with")
+    TlsRecordReader { buffered: bytes.zeros(0), offset: 0, limit: limit, closed: false }
 
-// Hand the reader bytes off the wire.
+// Hand the reader bytes off the wire, answering the reader that holds
+// them.
 //
-// The answer says whether a whole record is now available, and the
-// reader keeps whatever is left over for the next call.
-pub fn feed(r: TlsRecordReader, chunk: [u8]) -> Result<TlsRecordStep, TlsRecordFault> []
-    todo("tls-nv.tlsrec.feed")
+// The reader is a value: the answer is a new reader, and the old one is
+// not changed.  Bytes already taken are dropped here, so a fragment
+// read with `fragment_of` must be read before the next `feed`.  A
+// reader that was closed refuses more bytes with `TlsRecordAfterClose`.
+// The chunk is `Bytes`, the same type the handshake state machine's
+// `feed` takes.
+pub fn feed(r: TlsRecordReader, chunk: Bytes) -> Result<TlsRecordReader, TlsRecordFault> []
+    if r.closed
+        Err(TlsRecordAfterClose)
+    else
+        let rest = bytes.slice(r.buffered, r.offset, bytes.len(r.buffered))
+        Ok(TlsRecordReader { buffered: rest + chunk, offset: 0, limit: r.limit, closed: false })
 
-// Take the record `feed` announced, moving the reader past it.
-pub fn take(r: TlsRecordReader) -> Result<TlsRecordStep, TlsRecordFault> []
-    todo("tls-nv.tlsrec.take")
+// Mark the reader closed, after the peer's close_notify: later bytes
+// are refused by `feed`.
+pub fn close_reader(r: TlsRecordReader) -> TlsRecordReader []
+    TlsRecordReader { buffered: r.buffered, offset: r.offset, limit: r.limit, closed: true }
+
+// Take the next record if the reader holds a whole one, moving the
+// reader past it.
+//
+// The header is checked as soon as its five bytes are there: a record
+// longer than the reader's ceiling, or of length zero, is refused
+// before any of its fragment is waited for.  `fragment_of` on the
+// answered reader, with the head in the step, gives the fragment.
+pub fn take(r: TlsRecordReader) -> Result<TlsRecordTake, TlsRecordFault> []
+    let have = bytes.len(r.buffered) - r.offset
+    if have < TLS_RECORD_HEADER_BYTES
+        Ok(TlsRecordTake { reader: r, step: TlsRecordNeedBytes(TLS_RECORD_HEADER_BYTES - have) })
+    else
+        let head = head_at(r.buffered, r.offset, r.limit)!
+        let total = TLS_RECORD_HEADER_BYTES + head.length
+        if have < total
+            Ok(TlsRecordTake { reader: r, step: TlsRecordNeedBytes(total - have) })
+        else
+            let moved = TlsRecordReader { buffered: r.buffered, offset: r.offset + total, limit: r.limit, closed: r.closed }
+            Ok(TlsRecordTake { reader: moved, step: TlsRecordReady(head) })
 
 // How many bytes the reader is holding that are not yet a whole record.
 pub fn pending_len(r: TlsRecordReader) -> Int []
-    todo("tls-nv.tlsrec.pending_len")
+    bytes.len(r.buffered) - r.offset
 
-// The fragment of the record the reader is positioned on.
+// The fragment of a record `take` announced.
+//
+// Read it from the reader `take` answered, before the next `feed`; a
+// head that does not lie inside the reader's bytes answers empty.
 pub fn fragment_of(r: TlsRecordReader, head: TlsRecordHead) -> Bytes []
-    todo("tls-nv.tlsrec.fragment_of")
+    let end = head.fragment_at + head.length
+    if head.fragment_at < 0 or end > bytes.len(r.buffered)
+        bytes.zeros(0)
+    else
+        bytes.slice(r.buffered, head.fragment_at, end)
 
 // Read one header out of a buffer a caller already holds whole.
 //
@@ -189,7 +242,20 @@ pub fn fragment_of(r: TlsRecordReader, head: TlsRecordHead) -> Bytes []
 // arriving in pieces — a test with a recorded transcript, or a caller
 // that reads a fixed five bytes and then the announced length.
 pub fn head_at(src: Bytes, off: Int, limit: Int) -> Result<TlsRecordHead, TlsRecordFault> []
-    todo("tls-nv.tlsrec.head_at")
+    let have = bytes.len(src) - off
+    if off < 0 or have < TLS_RECORD_HEADER_BYTES
+        Err(TlsRecordUnderLong(if have < 0 then 0 else have))
+    else
+        let code = bytes.byte_at(src, off) ?? 0
+        let version = (bytes.byte_at(src, off + 1) ?? 0) * 256 + (bytes.byte_at(src, off + 2) ?? 0)
+        let length = (bytes.byte_at(src, off + 3) ?? 0) * 256 + (bytes.byte_at(src, off + 4) ?? 0)
+        if length > limit
+            Err(TlsRecordOverLong(length, limit))
+        elif length == 0
+            Err(TlsRecordEmptyFragment)
+        else
+            Ok(TlsRecordHead { kind: kind_of_code(code), legacy_version: version,
+                               length: length, fragment_at: off + TLS_RECORD_HEADER_BYTES })
 
 // Write a record header into a caller's buffer, answering the byte
 // count written.
@@ -199,8 +265,18 @@ pub fn head_at(src: Bytes, off: Int, limit: Int) -> Result<TlsRecordHead, TlsRec
 // already in the caller's buffer, and answering a five-byte value would
 // make every send a copy.
 pub fn write_head_into(kind: TlsContentKind, length: Int,
-                       mut dst: Cursor) -> Result<Int, TlsRecordFault> []
-    todo("tls-nv.tlsrec.write_head_into")
+                       var dst: Cursor) -> Result<Int, TlsRecordFault> []
+    if length > TLS_CIPHERTEXT_MAX
+        Err(TlsRecordOverLong(length, TLS_CIPHERTEXT_MAX))
+    elif dst.remaining() < TLS_RECORD_HEADER_BYTES
+        Err(TlsRecordShortBuffer(TLS_RECORD_HEADER_BYTES, dst.remaining()))
+    else
+        dst.put_u8(kind_code(kind))
+        dst.put_u8(TLS_LEGACY_RECORD_VERSION / 256)
+        dst.put_u8(TLS_LEGACY_RECORD_VERSION % 256)
+        dst.put_u8(length / 256)
+        dst.put_u8(length % 256)
+        Ok(TLS_RECORD_HEADER_BYTES)
 
 // The REAL content type of a decrypted record: the last non-zero byte
 // of the plaintext.
@@ -212,12 +288,27 @@ pub fn write_head_into(kind: TlsContentKind, length: Int,
 // All-zero plaintext answers `TlsRecordAllPadding`, which is RFC 8446
 // § 5.4's `unexpected_message` and not an empty message.
 pub fn inner_kind(plaintext: Bytes) -> Result<TlsContentKind, TlsRecordFault> []
-    todo("tls-nv.tlsrec.inner_kind")
+    let at = last_nonzero(plaintext)
+    if at < 0
+        Err(TlsRecordAllPadding)
+    else
+        Ok(kind_of_code(bytes.byte_at(plaintext, at) ?? 0))
 
 // How many bytes of a decrypted record are content, with the inner
 // content type byte and the zero padding behind it removed.
 pub fn inner_len(plaintext: Bytes) -> Result<Int, TlsRecordFault> []
-    todo("tls-nv.tlsrec.inner_len")
+    let at = last_nonzero(plaintext)
+    if at < 0
+        Err(TlsRecordAllPadding)
+    else
+        Ok(at)
+
+// The index of the last non-zero byte, or -1 when every byte is zero.
+fn last_nonzero(plaintext: Bytes) -> Int
+    var i = bytes.len(plaintext) - 1
+    while i >= 0 and (bytes.byte_at(plaintext, i) ?? 0) == 0
+        i = i - 1
+    i
 
 // Build the inner plaintext of a record — body, then the content type
 // byte, then `pad` zero bytes — into a caller's buffer.
@@ -228,8 +319,20 @@ pub fn inner_len(plaintext: Bytes) -> Result<Int, TlsRecordFault> []
 // padded by the application that knows that, and this package will not
 // guess a policy on its behalf.
 pub fn pad_into(kind: TlsContentKind, body: Bytes, pad: Int,
-                mut dst: Cursor) -> Result<Int, TlsRecordFault> []
-    todo("tls-nv.tlsrec.pad_into")
+                var dst: Cursor) -> Result<Int, TlsRecordFault> []
+    let need = bytes.len(body) + 1 + pad
+    if bytes.len(body) > TLS_PLAINTEXT_MAX
+        Err(TlsRecordOverLong(bytes.len(body), TLS_PLAINTEXT_MAX))
+    elif kind_code(kind) == 0
+        // A type byte of zero cannot be told from the padding behind it.
+        Err(TlsRecordAllPadding)
+    elif pad < 0 or dst.remaining() < need
+        Err(TlsRecordShortBuffer(need, dst.remaining()))
+    else
+        dst.put_bytes(body)
+        dst.put_u8(kind_code(kind))
+        dst.fill(pad, 0)
+        Ok(need)
 
 // How long the record on the wire will be for a given plaintext,
 // padding and AEAD tag length.
@@ -238,7 +341,7 @@ pub fn pad_into(kind: TlsContentKind, body: Bytes, pad: Int,
 // turned out to exceed `TLS_CIPHERTEXT_MAX` after the tag was appended
 // is one that has to be thrown away and split.
 pub fn ciphertext_len(plaintext_len: Int, pad: Int, tag_len: Int) -> Int []
-    todo("tls-nv.tlsrec.ciphertext_len")
+    plaintext_len + 1 + pad + tag_len
 
 // Whether the two version bytes hold what TLS 1.3 writes.
 //
@@ -246,13 +349,16 @@ pub fn ciphertext_len(plaintext_len: Int, pad: Int, tag_len: Int) -> Int []
 // whose legacy version differs is one that a correct peer behind an
 // unhelpful middlebox may still have sent.
 pub fn is_legacy_version(value: Int) -> Bool []
-    todo("tls-nv.tlsrec.is_legacy_version")
+    value == TLS_LEGACY_RECORD_VERSION
 
 // The ceiling that applies to a record of this content type: the
 // plaintext limit before the keys are in use, the ciphertext limit
 // after.
 pub fn limit_for(kind: TlsContentKind, encrypted: Bool) -> Int []
-    todo("tls-nv.tlsrec.limit_for")
+    if encrypted
+        TLS_CIPHERTEXT_MAX
+    else
+        TLS_PLAINTEXT_MAX
 
 // What went wrong with a record, in one line.
 //
@@ -268,4 +374,16 @@ pub fn limit_for(kind: TlsContentKind, encrypted: Bool) -> Int []
 // ```
 impl Error for TlsRecordFault
     fn message(self) -> Str
-        todo("tls-nv.tlsrec.TlsRecordFault.message")
+        match self
+            TlsRecordOverLong(length, limit) =>
+                "tls record: ${length} bytes is over the ${limit}-byte ceiling"
+            TlsRecordUnderLong(have) =>
+                "tls record: ${have} bytes is shorter than the 5-byte header"
+            TlsRecordAllPadding =>
+                "tls record: the plaintext is all padding, so it has no content type"
+            TlsRecordShortBuffer(need, have) =>
+                "tls record: ${need} bytes needed, the buffer has ${have}"
+            TlsRecordAfterClose =>
+                "tls record: bytes arrived after the close"
+            TlsRecordEmptyFragment =>
+                "tls record: a zero-length fragment"

@@ -46,6 +46,8 @@
 // thing that needs it is `verify_context`, and a signature that used
 // the wrong side's label is the reason that function takes a role at
 // all.
+use tlssuite
+
 pub enum TlsRole
     TlsClientRole
     TlsServerRole

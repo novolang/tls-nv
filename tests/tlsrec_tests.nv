@@ -1,0 +1,281 @@
+// tlsrec_tests.nv — the record layer: headers, the reader, the inner
+// plaintext and the length ceilings.
+//
+// Header bytes are RFC 8446 section 5.1; the inner-plaintext rules are
+// section 5.2 and the all-padding refusal is section 5.4.
+
+use std.test
+use std.bytes
+use tlsrec
+
+fn hx(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn fed(r: TlsRecordReader, chunk: Bytes) -> TlsRecordReader
+    match tlsrec.feed(r, chunk)
+        Ok(n) => n
+        Err(_) => r
+
+fn name_of(k: TlsContentKind) -> Str
+    match k
+        TlsChangeCipherSpec => "ccs"
+        TlsAlertContent => "alert"
+        TlsHandshakeContent => "handshake"
+        TlsAppDataContent => "appdata"
+        TlsUnknownContent(c) => "unknown ${c}"
+
+@test
+fn test_content_kind_numbers() [io]
+    test.case("each content type has its RFC number, both ways")
+    test.assert_eq(tlsrec.kind_code(TlsChangeCipherSpec), 20)
+    test.assert_eq(tlsrec.kind_code(TlsAlertContent), 21)
+    test.assert_eq(tlsrec.kind_code(TlsHandshakeContent), 22)
+    test.assert_eq(tlsrec.kind_code(TlsAppDataContent), 23)
+    test.assert_eq(tlsrec.kind_code(TlsUnknownContent(99)), 99)
+    test.assert_eq_str(name_of(tlsrec.kind_of_code(20)), "ccs")
+    test.assert_eq_str(name_of(tlsrec.kind_of_code(21)), "alert")
+    test.assert_eq_str(name_of(tlsrec.kind_of_code(22)), "handshake")
+    test.assert_eq_str(name_of(tlsrec.kind_of_code(23)), "appdata")
+    test.assert_eq_str(name_of(tlsrec.kind_of_code(24)), "unknown 24")
+
+    test.case("the constants and the legacy version")
+    test.assert_eq(tlsrec.TLS_RECORD_HEADER_BYTES, 5)
+    test.assert_eq(tlsrec.TLS_PLAINTEXT_MAX, 16384)
+    test.assert_eq(tlsrec.TLS_CIPHERTEXT_MAX, 16640)
+    test.assert(tlsrec.is_legacy_version(0x0303))
+    test.assert(not tlsrec.is_legacy_version(0x0301))
+
+    test.case("the ceiling is larger for encrypted records")
+    test.assert_eq(tlsrec.limit_for(TlsAppDataContent, true), 16640)
+    test.assert_eq(tlsrec.limit_for(TlsHandshakeContent, false), 16384)
+
+@test
+fn test_head_at() [io]
+    test.case("a header is read with its legacy version and fragment offset")
+    let wire = hx("160303002a")
+    match tlsrec.head_at(wire, 0, tlsrec.TLS_CIPHERTEXT_MAX)
+        Ok(h) =>
+            test.assert_eq_str(name_of(h.kind), "handshake")
+            test.assert_eq(h.legacy_version, 0x0303)
+            test.assert_eq(h.length, 42)
+            test.assert_eq(h.fragment_at, 5)
+        Err(_) => test.fail("a whole header must parse")
+
+    test.case("a header at an offset reports the offset of its fragment")
+    match tlsrec.head_at(hx("ff1703030010"), 1, tlsrec.TLS_CIPHERTEXT_MAX)
+        Ok(h) => test.assert_eq(h.fragment_at, 6)
+        Err(_) => test.fail("offset one")
+
+    test.case("four bytes is under-long")
+    match tlsrec.head_at(hx("16030300"), 0, 16640)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 4 bytes is shorter than the 5-byte header")
+        Ok(_) => test.fail("short header")
+
+    test.case("an offset past the end is under-long with zero bytes")
+    match tlsrec.head_at(hx("1603"), 9, 16640)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 0 bytes is shorter than the 5-byte header")
+        Ok(_) => test.fail("offset past the end")
+
+    test.case("a negative offset is refused")
+    match tlsrec.head_at(hx("1603030001ff"), -1, 16640)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("negative offset")
+
+    test.case("one byte over the ceiling is over-long, and carries both numbers")
+    match tlsrec.head_at(hx("1703034101"), 0, 16640)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 16641 bytes is over the 16640-byte ceiling")
+        Ok(_) => test.fail("16641")
+
+    test.case("exactly the ceiling is accepted")
+    match tlsrec.head_at(hx("1703034100"), 0, 16640)
+        Ok(h) => test.assert_eq(h.length, 16640)
+        Err(_) => test.fail("16640 is legal")
+
+    test.case("a zero-length fragment is refused")
+    match tlsrec.head_at(hx("1603030000"), 0, 16640)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: a zero-length fragment")
+        Ok(_) => test.fail("empty")
+
+    test.case("the legacy version is read, not enforced")
+    match tlsrec.head_at(hx("1603010001"), 0, 16640)
+        Ok(h) => test.assert_eq(h.legacy_version, 0x0301)
+        Err(_) => test.fail("legacy version is not checked")
+
+@test
+fn test_reader() [io]
+    test.case("an empty reader asks for the header")
+    let r0 = tlsrec.reader()
+    test.assert_eq(tlsrec.pending_len(r0), 0)
+    match tlsrec.take(r0)
+        Ok(t) => match t.step
+            TlsRecordNeedBytes(n) => test.assert_eq(n, 5)
+            TlsRecordReady(_) => test.fail("nothing buffered")
+        Err(_) => test.fail("empty is not a fault")
+
+    test.case("a partial header asks for the rest of it")
+    let r1 = fed(r0, hx("1603"))
+    match tlsrec.take(r1)
+        Ok(t) => match t.step
+            TlsRecordNeedBytes(n) => test.assert_eq(n, 3)
+            TlsRecordReady(_) => test.fail("partial header")
+        Err(_) => test.fail("partial is not a fault")
+
+    test.case("a header without its fragment asks for the fragment")
+    let r2 = fed(r1, hx("030003aa"))
+    test.assert_eq(tlsrec.pending_len(r2), 6)
+    match tlsrec.take(r2)
+        Ok(t) => match t.step
+            TlsRecordNeedBytes(n) => test.assert_eq(n, 2)
+            TlsRecordReady(_) => test.fail("fragment incomplete")
+        Err(_) => test.fail("partial is not a fault")
+
+    test.case("the whole record, with the next one's first byte after it")
+    let r3 = fed(r2, hx("bbcc17"))
+    match tlsrec.take(r3)
+        Ok(t) => match t.step
+            TlsRecordReady(h) =>
+                test.assert_eq_str(bytes.to_hex(tlsrec.fragment_of(t.reader, h)), "aabbcc")
+                test.assert_eq(tlsrec.pending_len(t.reader), 1)
+                test.assert_eq_str(name_of(h.kind), "handshake")
+            TlsRecordNeedBytes(_) => test.fail("whole record buffered")
+        Err(_) => test.fail("a good record")
+
+    test.case("two records in one chunk come out one at a time")
+    let two = fed(tlsrec.reader(), hx("1503030001011703030002abcd"))
+    match tlsrec.take(two)
+        Ok(t1) =>
+            match t1.step
+                TlsRecordReady(h1) => test.assert_eq_str(name_of(h1.kind), "alert")
+                TlsRecordNeedBytes(_) => test.fail("first record")
+            match tlsrec.take(t1.reader)
+                Ok(t2) => match t2.step
+                    TlsRecordReady(h2) =>
+                        test.assert_eq_str(bytes.to_hex(tlsrec.fragment_of(t2.reader, h2)), "abcd")
+                        test.assert_eq(tlsrec.pending_len(t2.reader), 0)
+                    TlsRecordNeedBytes(_) => test.fail("second record")
+                Err(_) => test.fail("second record")
+        Err(_) => test.fail("first record")
+
+    test.case("a feed after a taken record drops the taken bytes")
+    match tlsrec.take(two)
+        Ok(t1) =>
+            let r4 = fed(t1.reader, hx("00"))
+            test.assert_eq(tlsrec.pending_len(r4), 8)
+        Err(_) => test.fail("first record")
+
+    test.case("a record over a smaller ceiling is refused at the header")
+    let small = tlsrec.reader_with(64)
+    let big = fed(small, hx("1703030041"))
+    match tlsrec.take(big)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 65 bytes is over the 64-byte ceiling")
+        Ok(_) => test.fail("65 over 64")
+
+    test.case("a closed reader refuses bytes")
+    let closed = tlsrec.close_reader(r0)
+    match tlsrec.feed(closed, hx("16"))
+        Err(e) => test.assert_eq_str(e.message(), "tls record: bytes arrived after the close")
+        Ok(_) => test.fail("closed")
+
+    test.case("a fragment outside the buffer answers empty")
+    let out = TlsRecordHead { kind: TlsAppDataContent, legacy_version: 0x0303, length: 9, fragment_at: 5 }
+    test.assert_eq(bytes.len(tlsrec.fragment_of(r0, out)), 0)
+    let neg = TlsRecordHead { kind: TlsAppDataContent, legacy_version: 0x0303, length: 1, fragment_at: -1 }
+    test.assert_eq(bytes.len(tlsrec.fragment_of(r0, neg)), 0)
+
+@test
+fn test_write_head() [io]
+    test.case("a header is written in five bytes")
+    var c = bytes.cursor_be(bytes.zeros(5))
+    match tlsrec.write_head_into(TlsAppDataContent, 0x0123, var c)
+        Ok(n) =>
+            test.assert_eq(n, 5)
+            test.assert_eq_str(bytes.to_hex(c.finish()), "1703030123")
+        Err(_) => test.fail("room for five")
+
+    test.case("a little-endian cursor writes the same bytes")
+    var le = bytes.cursor_le(bytes.zeros(5))
+    let _ = tlsrec.write_head_into(TlsHandshakeContent, 300, var le)
+    test.assert_eq_str(bytes.to_hex(le.finish()), "160303012c")
+
+    test.case("a short destination is refused")
+    var tiny = bytes.cursor_be(bytes.zeros(4))
+    match tlsrec.write_head_into(TlsAppDataContent, 1, var tiny)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 5 bytes needed, the buffer has 4")
+        Ok(_) => test.fail("four bytes")
+
+    test.case("a length over the ceiling is refused")
+    var big = bytes.cursor_be(bytes.zeros(5))
+    match tlsrec.write_head_into(TlsAppDataContent, 16641, var big)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("16641")
+
+@test
+fn test_inner_plaintext() [io]
+    test.case("the content type is the last non-zero byte")
+    let padded = hx("68656c6c6f1600000000")
+    match tlsrec.inner_kind(padded)
+        Ok(k) => test.assert_eq_str(name_of(k), "handshake")
+        Err(_) => test.fail("has a type")
+    match tlsrec.inner_len(padded)
+        Ok(n) => test.assert_eq(n, 5)
+        Err(_) => test.fail("has a length")
+
+    test.case("no padding is the same rule")
+    match tlsrec.inner_len(hx("1703"))
+        Ok(n) => test.assert_eq(n, 1)
+        Err(_) => test.fail("no padding")
+
+    test.case("all-zero plaintext has no type")
+    match tlsrec.inner_kind(bytes.zeros(16))
+        Err(e) => test.assert_eq_str(e.message(), "tls record: the plaintext is all padding, so it has no content type")
+        Ok(_) => test.fail("all padding")
+    match tlsrec.inner_len(bytes.zeros(16))
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("all padding")
+
+    test.case("an empty plaintext has no type")
+    match tlsrec.inner_kind(bytes.zeros(0))
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("empty")
+
+    test.case("pad_into lays body, type and zero padding")
+    var c = bytes.cursor_be(bytes.zeros(12))
+    match tlsrec.pad_into(TlsHandshakeContent, hx("010203"), 4, var c)
+        Ok(n) =>
+            test.assert_eq(n, 8)
+            test.assert_eq_str(bytes.to_hex(bytes.slice(c.finish(), 0, 8)), "0102031600000000")
+        Err(_) => test.fail("room")
+
+    test.case("pad_into output reads back")
+    var c2 = bytes.cursor_be(bytes.zeros(8))
+    let _ = tlsrec.pad_into(TlsAlertContent, hx("0102"), 3, var c2)
+    let back = c2.finish()
+    match tlsrec.inner_len(back)
+        Ok(n) => test.assert_eq(n, 2)
+        Err(_) => test.fail("reads back")
+
+    test.case("pad_into refuses a short destination and a negative pad")
+    var small = bytes.cursor_be(bytes.zeros(3))
+    match tlsrec.pad_into(TlsAlertContent, hx("0102"), 3, var small)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 6 bytes needed, the buffer has 3")
+        Ok(_) => test.fail("short")
+    var c3 = bytes.cursor_be(bytes.zeros(8))
+    match tlsrec.pad_into(TlsAlertContent, hx("0102"), -1, var c3)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("negative pad")
+
+    test.case("a type byte of zero cannot be told from padding")
+    var c4 = bytes.cursor_be(bytes.zeros(8))
+    match tlsrec.pad_into(TlsUnknownContent(0), hx("01"), 0, var c4)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("type zero")
+
+    test.case("a body over the plaintext ceiling is refused")
+    var c5 = bytes.cursor_be(bytes.zeros(20000))
+    match tlsrec.pad_into(TlsAppDataContent, bytes.zeros(16385), 0, var c5)
+        Err(e) => test.assert_eq_str(e.message(), "tls record: 16385 bytes is over the 16384-byte ceiling")
+        Ok(_) => test.fail("16385")
+
+    test.case("ciphertext length counts the type byte, the padding and the tag")
+    test.assert_eq(tlsrec.ciphertext_len(100, 0, 16), 117)
+    test.assert_eq(tlsrec.ciphertext_len(100, 10, 16), 127)

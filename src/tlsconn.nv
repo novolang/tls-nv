@@ -36,6 +36,9 @@
 // `std.net` at all.
 
 use tlscert
+use tlshs
+use tlsmsg
+use tlssuite
 
 // A byte pipe a TLS connection can be driven over.
 //
