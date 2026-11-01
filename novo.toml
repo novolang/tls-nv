@@ -58,3 +58,27 @@ chacha20-nv = { path = "../chacha20-nv" }
 
 # Civil dates, for the certificate validity window.
 calendar-nv = "^0.2.1"
+
+# X25519 key exchange.
+# TEMP path: flip to ^0.1.0 when x25519-nv publishes over the 0.1.8 chain
+x25519-nv = { path = "../x25519-nv" }
+
+# ECDSA over P-256 (verification of certificates and CertificateVerify)
+# and P-256 ECDH.
+# TEMP path: flip to ^0.2 when the ECDSA release of p256-nv is published
+p256-nv = { path = "../p256-nv" }
+
+# RSA PKCS#1 v1.5 and PSS verification, for certificates and
+# CertificateVerify.
+# TEMP path: flip to ^0.1 when rsa-nv is published (it is not on the registry yet)
+rsa-nv = { path = "../rsa-nv" }
+
+# DER: certificates, SubjectPublicKeyInfo and ECDSA signature encodings.
+asn1-nv = "^0.1.1"
+
+# X.509: certificate parsing, extensions, names and the path rules.
+# TEMP path: flip to ^0.1 when the x509-nv with bodies is published
+x509-nv = { path = "../x509-nv" }
+
+# PEM is base64 between a header and a footer.
+base64-nv = "^0.1.1"

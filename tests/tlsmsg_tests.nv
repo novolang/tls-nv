@@ -558,7 +558,7 @@ fn test_head_and_tables() [io]
     test.assert_eq(list.len(tlsmsg.default_groups()), 2)
 
     test.case("signature schemes")
-    for code in [0x0403, 0x0503, 0x0804, 0x0805, 0x0807, 0x0101]
+    for code in [0x0403, 0x0503, 0x0804, 0x0805, 0x0807, 0x0401, 0x0501, 0x0601, 0x0101]
         test.assert_eq(tlsmsg.scheme_code(tlsmsg.scheme_of_code(code)), code)
     test.assert_eq(list.len(tlsmsg.default_schemes()), 3)
 
