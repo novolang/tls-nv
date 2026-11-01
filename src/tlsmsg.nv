@@ -2,8 +2,15 @@
 // conversation is made of, and the three fields that do not mean what
 // they are named.
 //
-// Every body here is a `todo()`; the signatures are the design.
 // Every row is `[]`.
+//
+// THE EXTENSION LIST IS THE SOURCE OF WHAT IS WRITTEN.  A hello keeps
+// its extensions in the order they arrived, so a parsed hello writes
+// back byte for byte, and `lift_client_hello` / `lift_server_hello`
+// build the convenience fields (server name, groups, key shares) FROM
+// that list.  A caller building a hello builds the list with the
+// `*_extension` functions and lifts it, and so cannot make the fields
+// and the list disagree.
 //
 // THE VERSION IS NOT IN THE VERSION FIELD.  `ClientHello.legacy_version`
 // and `ServerHello.legacy_version` both say 0x0303 — TLS 1.2 — on every
@@ -46,6 +53,9 @@
 // thing that needs it is `verify_context`, and a signature that used
 // the wrong side's label is the reason that function takes a role at
 // all.
+use std.bytes
+use std.list
+use hashing
 use tlssuite
 
 pub enum TlsRole
@@ -246,26 +256,65 @@ pub enum TlsMsgFault
     TlsMsgUnsupportedVersion(version: Int)
     // A message type where another was required.
     TlsMsgUnexpected(saw: TlsMsgKind)
+    // A field that holds a value the message does not allow.
+    TlsMsgBadValue(what: Str, value: Int)
+    // Bytes left over after a message or a field that ends where it
+    // should.
+    TlsMsgTrailing(at: Int, extra: Int)
 
 // The message type byte for a kind.
 pub fn msg_kind_code(k: TlsMsgKind) -> Int []
-    todo("tls-nv.tlsmsg.msg_kind_code")
+    match k
+        TlsClientHelloKind => 1
+        TlsServerHelloKind => 2
+        TlsNewSessionTicketKind => 4
+        TlsEndOfEarlyDataKind => 5
+        TlsEncryptedExtensionsKind => 8
+        TlsCertificateKind => 11
+        TlsCertificateRequestKind => 13
+        TlsCertificateVerifyKind => 15
+        TlsFinishedKind => 20
+        TlsKeyUpdateKind => 24
+        TlsUnknownMsgKind(code) => code
 
 // The kind a message type byte names.
 pub fn msg_kind_of_code(code: Int) -> TlsMsgKind []
-    todo("tls-nv.tlsmsg.msg_kind_of_code")
+    match code
+        1 => TlsClientHelloKind
+        2 => TlsServerHelloKind
+        4 => TlsNewSessionTicketKind
+        5 => TlsEndOfEarlyDataKind
+        8 => TlsEncryptedExtensionsKind
+        11 => TlsCertificateKind
+        13 => TlsCertificateRequestKind
+        15 => TlsCertificateVerifyKind
+        20 => TlsFinishedKind
+        24 => TlsKeyUpdateKind
+        _ => TlsUnknownMsgKind(code)
 
 // The registry code point for a group.
 pub fn group_code(g: TlsNamedGroup) -> Int []
-    todo("tls-nv.tlsmsg.group_code")
+    match g
+        TlsX25519Group => 0x001d
+        TlsSecp256r1Group => 0x0017
+        TlsSecp384r1Group => 0x0018
+        TlsUnknownGroup(code) => code
 
 // The group a code point names.
 pub fn group_of_code(code: Int) -> TlsNamedGroup []
-    todo("tls-nv.tlsmsg.group_of_code")
+    match code
+        0x001d => TlsX25519Group
+        0x0017 => TlsSecp256r1Group
+        0x0018 => TlsSecp384r1Group
+        _ => TlsUnknownGroup(code)
 
 // How many bytes a public key in this group occupies on the wire.
 pub fn group_key_bytes(g: TlsNamedGroup) -> Int []
-    todo("tls-nv.tlsmsg.group_key_bytes")
+    match g
+        TlsX25519Group => 32
+        TlsSecp256r1Group => 65
+        TlsSecp384r1Group => 97
+        TlsUnknownGroup(_) => 0
 
 // Whether this package can actually perform the key exchange.
 //
@@ -274,19 +323,35 @@ pub fn group_key_bytes(g: TlsNamedGroup) -> Int []
 // only groups it can complete, for the same reason it offers only
 // suites it can seal with.
 pub fn group_is_available(g: TlsNamedGroup) -> Bool []
-    todo("tls-nv.tlsmsg.group_is_available")
+    match g
+        TlsX25519Group => true
+        TlsSecp256r1Group => true
+        TlsSecp384r1Group => false
+        TlsUnknownGroup(_) => false
 
 // The groups a ClientHello offers when the caller says nothing.
 pub fn default_groups() -> [TlsNamedGroup] []
-    todo("tls-nv.tlsmsg.default_groups")
+    [TlsX25519Group, TlsSecp256r1Group]
 
 // The registry code point for a signature scheme.
 pub fn scheme_code(s: TlsSigScheme) -> Int []
-    todo("tls-nv.tlsmsg.scheme_code")
+    match s
+        TlsEcdsaP256Sha256 => 0x0403
+        TlsEcdsaP384Sha384 => 0x0503
+        TlsRsaPssRsaeSha256 => 0x0804
+        TlsRsaPssRsaeSha384 => 0x0805
+        TlsEd25519Sig => 0x0807
+        TlsUnknownSigScheme(code) => code
 
 // The scheme a code point names.
 pub fn scheme_of_code(code: Int) -> TlsSigScheme []
-    todo("tls-nv.tlsmsg.scheme_of_code")
+    match code
+        0x0403 => TlsEcdsaP256Sha256
+        0x0503 => TlsEcdsaP384Sha384
+        0x0804 => TlsRsaPssRsaeSha256
+        0x0805 => TlsRsaPssRsaeSha384
+        0x0807 => TlsEd25519Sig
+        _ => TlsUnknownSigScheme(code)
 
 // The schemes a ClientHello advertises when the caller says nothing.
 //
@@ -295,31 +360,181 @@ pub fn scheme_of_code(code: Int) -> TlsSigScheme []
 // still name every scheme a server's certificate might carry, or the
 // server has nothing to choose.
 pub fn default_schemes() -> [TlsSigScheme] []
-    todo("tls-nv.tlsmsg.default_schemes")
+    [TlsEcdsaP256Sha256, TlsRsaPssRsaeSha256, TlsRsaPssRsaeSha384]
 
 // The registry code point for an extension kind.
 pub fn ext_kind_code(k: TlsExtKind) -> Int []
-    todo("tls-nv.tlsmsg.ext_kind_code")
+    match k
+        TlsServerNameExt => 0
+        TlsSupportedGroupsExt => 10
+        TlsSignatureAlgorithmsExt => 13
+        TlsAlpnExt => 16
+        TlsPreSharedKeyExt => 41
+        TlsSupportedVersionsExt => 43
+        TlsPskKeyExchangeModesExt => 45
+        TlsKeyShareExt => 51
+        TlsUnknownExt(code) => code
 
 // The extension kind a code point names.
 pub fn ext_kind_of_code(code: Int) -> TlsExtKind []
-    todo("tls-nv.tlsmsg.ext_kind_of_code")
+    match code
+        0 => TlsServerNameExt
+        10 => TlsSupportedGroupsExt
+        13 => TlsSignatureAlgorithmsExt
+        16 => TlsAlpnExt
+        41 => TlsPreSharedKeyExt
+        43 => TlsSupportedVersionsExt
+        45 => TlsPskKeyExchangeModesExt
+        51 => TlsKeyShareExt
+        _ => TlsUnknownExt(code)
 
 // The first extension of a kind, or `None`.
 //
 // There is no "all of a kind" accessor, because a duplicate extension
 // is `TlsMsgDuplicateExtension` at parse time and never reaches here.
 pub fn extension_by_kind(exts: [TlsExtension], k: TlsExtKind) -> ?TlsExtension []
-    todo("tls-nv.tlsmsg.extension_by_kind")
+    let want = ext_kind_code(k)
+    var found: ?TlsExtension = None
+    for e in exts
+        if found == None and ext_kind_code(e.kind) == want
+            found = Some(e)
+    found
 
 // Limits a public-web client is comfortable with.
 pub fn default_limits() -> TlsMsgLimits []
-    todo("tls-nv.tlsmsg.default_limits")
+    TlsMsgLimits { max_message_bytes: 131072, max_extensions: 64, max_certificates: 10,
+                   max_alpn_protocols: 16, max_key_shares: 4 }
 
 // Limits small enough for a device: one key share, four certificates,
 // and a message ceiling that fits a 16 KiB record.
 pub fn embedded_limits() -> TlsMsgLimits []
-    todo("tls-nv.tlsmsg.embedded_limits")
+    TlsMsgLimits { max_message_bytes: 16384, max_extensions: 16, max_certificates: 4,
+                   max_alpn_protocols: 4, max_key_shares: 1 }
+
+// ── Readers over a buffer ───────────────────────────────────────────
+//
+// Every read names the offset it failed at, so a report says where a
+// message stopped making sense.
+
+fn rd_u8(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
+    match bytes.byte_at(b, at)
+        Some(v) => Ok(v)
+        None => Err(TlsMsgTruncated(at))
+
+fn rd_u16(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
+    match bytes.u16_be_at(b, at)
+        Some(v) => Ok(v)
+        None => Err(TlsMsgTruncated(at))
+
+fn rd_u24(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
+    let hi = rd_u8(b, at)!
+    let lo = rd_u16(b, at + 1)!
+    Ok(hi * 65536 + lo)
+
+fn rd_u32(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
+    match bytes.u32_be_at(b, at)
+        Some(v) => Ok(v)
+        None => Err(TlsMsgTruncated(at))
+
+// `n` bytes at `at`.
+fn rd_bytes(b: Bytes, at: Int, n: Int) -> Result<Bytes, TlsMsgFault>
+    if at + n > bytes.len(b)
+        Err(TlsMsgBadLength(at, n, bytes.len(b) - at))
+    else
+        Ok(bytes.slice(b, at, at + n))
+
+// A field that must end exactly at the end of the buffer.
+fn rd_end(b: Bytes, at: Int) -> Result<Int, TlsMsgFault>
+    if at != bytes.len(b)
+        Err(TlsMsgTrailing(at, bytes.len(b) - at))
+    else
+        Ok(at)
+
+fn u24(n: Int) -> Bytes
+    bytes.u8(n / 65536) + bytes.u16_be(n % 65536)
+
+// A vector with a one-byte length in front.
+fn vec8(b: Bytes) -> Result<Bytes, TlsMsgFault>
+    if bytes.len(b) > 255
+        Err(TlsMsgOverLong(bytes.len(b), 255))
+    else
+        Ok(bytes.u8(bytes.len(b)) + b)
+
+// A vector with a two-byte length in front.
+fn vec16(b: Bytes) -> Result<Bytes, TlsMsgFault>
+    if bytes.len(b) > 65535
+        Err(TlsMsgOverLong(bytes.len(b), 65535))
+    else
+        Ok(bytes.u16_be(bytes.len(b)) + b)
+
+// A vector with a three-byte length in front.
+fn vec24(b: Bytes) -> Result<Bytes, TlsMsgFault>
+    if bytes.len(b) > 16777215
+        Err(TlsMsgOverLong(bytes.len(b), 16777215))
+    else
+        Ok(u24(bytes.len(b)) + b)
+
+// A message: its type byte, a three-byte length, the body.
+fn with_header(kind: TlsMsgKind, body: Bytes) -> Result<Bytes, TlsMsgFault>
+    Ok(bytes.u8(msg_kind_code(kind)) + vec24(body)!)
+
+// Read a vector with a one-byte length at `at`: the content, then the
+// offset after it.
+fn rd_vec8(b: Bytes, at: Int) -> Result<(Bytes, Int), TlsMsgFault>
+    let n = rd_u8(b, at)!
+    let body = rd_bytes(b, at + 1, n)!
+    Ok((body, at + 1 + n))
+
+fn rd_vec16(b: Bytes, at: Int) -> Result<(Bytes, Int), TlsMsgFault>
+    let n = rd_u16(b, at)!
+    let body = rd_bytes(b, at + 2, n)!
+    Ok((body, at + 2 + n))
+
+fn rd_vec24(b: Bytes, at: Int) -> Result<(Bytes, Int), TlsMsgFault>
+    let n = rd_u24(b, at)!
+    let body = rd_bytes(b, at + 3, n)!
+    Ok((body, at + 3 + n))
+
+// The extensions inside a block whose length prefix has been removed.
+fn parse_ext_list(block: Bytes, limits: TlsMsgLimits) -> Result<[TlsExtension], TlsMsgFault>
+    var out: [TlsExtension] = []
+    var at = 0
+    while at < bytes.len(block)
+        let code = rd_u16(block, at)!
+        let (body, next) = rd_vec16(block, at + 2)!
+        let kind = ext_kind_of_code(code)
+        if extension_by_kind(out, kind) != None
+            return Err(TlsMsgDuplicateExtension(kind))
+        if list.len(out) >= limits.max_extensions
+            return Err(TlsMsgTooMany("extensions", list.len(out) + 1, limits.max_extensions))
+        list.push(out, TlsExtension { kind: kind, body: body })
+        at = next
+    Ok(out)
+
+// A length-prefixed extension block at `at`: the extensions and the
+// offset after the block.
+fn rd_exts(b: Bytes, at: Int, limits: TlsMsgLimits) -> Result<([TlsExtension], Int), TlsMsgFault>
+    let (block, next) = rd_vec16(b, at)!
+    let exts = parse_ext_list(block, limits)!
+    Ok((exts, next))
+
+// The extension list written out, without its length prefix.
+fn write_ext_list(exts: [TlsExtension]) -> Result<Bytes, TlsMsgFault>
+    var out = bytes.zeros(0)
+    for e in exts
+        out = out + bytes.u16_be(ext_kind_code(e.kind)) + vec16(e.body)!
+    Ok(out)
+
+// An extension block, with its length prefix.
+fn write_exts(exts: [TlsExtension]) -> Result<Bytes, TlsMsgFault>
+    vec16(write_ext_list(exts)!)
+
+// Refuse any extension whose kind is not in `allowed`.
+fn only_allowed(exts: [TlsExtension], allowed: [Int]) -> Result<Int, TlsMsgFault>
+    for e in exts
+        if not list.contains(allowed, ext_kind_code(e.kind))
+            return Err(TlsMsgExtensionNotAllowed(e.kind))
+    Ok(0)
 
 // Read a handshake message's type and length out of its first four
 // bytes, answering the kind and the body's length.
@@ -329,43 +544,260 @@ pub fn embedded_limits() -> TlsMsgLimits []
 // record.
 pub fn msg_head_at(src: Bytes, off: Int,
                    limits: TlsMsgLimits) -> Result<(TlsMsgKind, Int), TlsMsgFault> []
-    todo("tls-nv.tlsmsg.msg_head_at")
+    let code = rd_u8(src, off)!
+    let n = rd_u24(src, off + 1)!
+    if n > limits.max_message_bytes
+        Err(TlsMsgOverLong(n, limits.max_message_bytes))
+    else
+        Ok((msg_kind_of_code(code), n))
+
+// ── Lifting the fields out of the extension list ────────────────────
+
+// The groups a `supported_groups` body names.
+fn groups_of(body: Bytes) -> Result<[TlsNamedGroup], TlsMsgFault>
+    let (list_bytes, end) = rd_vec16(body, 0)!
+    rd_end(body, end)!
+    if bytes.len(list_bytes) % 2 != 0
+        return Err(TlsMsgBadLength(0, bytes.len(list_bytes), bytes.len(list_bytes) - 1))
+    var out: [TlsNamedGroup] = []
+    var at = 0
+    while at < bytes.len(list_bytes)
+        list.push(out, group_of_code(rd_u16(list_bytes, at)!))
+        at = at + 2
+    Ok(out)
+
+// The schemes a `signature_algorithms` body names.
+fn schemes_of(body: Bytes) -> Result<[TlsSigScheme], TlsMsgFault>
+    let (list_bytes, end) = rd_vec16(body, 0)!
+    rd_end(body, end)!
+    if bytes.len(list_bytes) % 2 != 0
+        return Err(TlsMsgBadLength(0, bytes.len(list_bytes), bytes.len(list_bytes) - 1))
+    var out: [TlsSigScheme] = []
+    var at = 0
+    while at < bytes.len(list_bytes)
+        list.push(out, scheme_of_code(rd_u16(list_bytes, at)!))
+        at = at + 2
+    Ok(out)
+
+// The host a ClientHello `server_name` body names, or "" for a body
+// that names none.
+fn host_of(body: Bytes) -> Result<Str, TlsMsgFault>
+    let (names, end) = rd_vec16(body, 0)!
+    rd_end(body, end)!
+    var at = 0
+    var host = ""
+    while at < bytes.len(names)
+        let kind = rd_u8(names, at)!
+        let (name, next) = rd_vec16(names, at + 1)!
+        if kind == 0 and host == ""
+            host = bytes.to_str(name)
+        at = next
+    Ok(host)
+
+// The protocols an ALPN body names.
+fn protocols_of(body: Bytes, limits: TlsMsgLimits) -> Result<[Str], TlsMsgFault>
+    let (names, end) = rd_vec16(body, 0)!
+    rd_end(body, end)!
+    var out: [Str] = []
+    var at = 0
+    while at < bytes.len(names)
+        let (name, next) = rd_vec8(names, at)!
+        if bytes.len(name) == 0
+            return Err(TlsMsgBadValue("ALPN protocol length", 0))
+        if list.len(out) >= limits.max_alpn_protocols
+            return Err(TlsMsgTooMany("ALPN protocols", list.len(out) + 1, limits.max_alpn_protocols))
+        list.push(out, bytes.to_str(name))
+        at = next
+    Ok(out)
+
+// A single key share entry at `at`: the entry and the offset after it.
+fn rd_share(b: Bytes, at: Int) -> Result<(TlsKeyShareEntry, Int), TlsMsgFault>
+    let code = rd_u16(b, at)!
+    let (key, next) = rd_vec16(b, at + 2)!
+    Ok((TlsKeyShareEntry { group: group_of_code(code), key_exchange: key }, next))
+
+// The entries of a ClientHello `key_share` body.
+fn shares_of(body: Bytes, limits: TlsMsgLimits) -> Result<[TlsKeyShareEntry], TlsMsgFault>
+    let (entries, end) = rd_vec16(body, 0)!
+    rd_end(body, end)!
+    var out: [TlsKeyShareEntry] = []
+    var at = 0
+    while at < bytes.len(entries)
+        let (entry, next) = rd_share(entries, at)!
+        if list.len(out) >= limits.max_key_shares
+            return Err(TlsMsgTooMany("key shares", list.len(out) + 1, limits.max_key_shares))
+        list.push(out, entry)
+        at = next
+    Ok(out)
+
+// Build a ClientHello from its parts, lifting the convenient fields
+// out of `extensions`.
+//
+// Used by `parse_client_hello` and by a client building its own hello.
+pub fn lift_client_hello(random: Bytes, session_id: Bytes, suites: [TlsCipherSuite],
+                         extensions: [TlsExtension],
+                         limits: TlsMsgLimits) -> Result<TlsClientHello, TlsMsgFault> []
+    var host = ""
+    var groups: [TlsNamedGroup] = []
+    var schemes: [TlsSigScheme] = []
+    var shares: [TlsKeyShareEntry] = []
+    var protocols: [Str] = []
+    for e in extensions
+        match e.kind
+            TlsServerNameExt => host = host_of(e.body)!
+            TlsSupportedGroupsExt => groups = groups_of(e.body)!
+            TlsSignatureAlgorithmsExt => schemes = schemes_of(e.body)!
+            TlsAlpnExt => protocols = protocols_of(e.body, limits)!
+            TlsKeyShareExt => shares = shares_of(e.body, limits)!
+            _ => host = host
+    Ok(TlsClientHello { random: random, legacy_session_id: session_id, suites: suites,
+                        server_name: host, groups: groups, schemes: schemes,
+                        key_shares: shares, alpn: protocols, extensions: extensions })
+
+// Build a ServerHello (or HelloRetryRequest) from its parts, lifting
+// the key share, the retry group and the selected PSK out of
+// `extensions`.
+pub fn lift_server_hello(random: Bytes, session_id_echo: Bytes, suite: TlsCipherSuite,
+                         extensions: [TlsExtension]) -> Result<TlsServerHello, TlsMsgFault> []
+    let retry = random == hello_retry_random()
+    var share: ?TlsKeyShareEntry = None
+    var group: ?TlsNamedGroup = None
+    var psk: ?Int = None
+    for e in extensions
+        match e.kind
+            TlsKeyShareExt =>
+                if retry
+                    let code = rd_u16(e.body, 0)!
+                    rd_end(e.body, 2)!
+                    group = Some(group_of_code(code))
+                else
+                    let (entry, end) = rd_share(e.body, 0)!
+                    rd_end(e.body, end)!
+                    share = Some(entry)
+            TlsPreSharedKeyExt =>
+                let idx = rd_u16(e.body, 0)!
+                rd_end(e.body, 2)!
+                psk = Some(idx)
+            _ => psk = psk
+    Ok(TlsServerHello { random: random, legacy_session_id_echo: session_id_echo, suite: suite,
+                        key_share: share, retry_group: group, selected_psk: psk,
+                        extensions: extensions })
 
 // Parse a ClientHello body.
 pub fn parse_client_hello(body: Bytes,
                           limits: TlsMsgLimits) -> Result<TlsClientHello, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_client_hello")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    // legacy_version (ignored: the real version is in supported_versions)
+    rd_u16(body, 0)!
+    let random = rd_bytes(body, 2, 32)!
+    let (session_id, at1) = rd_vec8(body, 34)!
+    if bytes.len(session_id) > 32
+        return Err(TlsMsgBadValue("legacy_session_id length", bytes.len(session_id)))
+    let (suite_bytes, at2) = rd_vec16(body, at1)!
+    if bytes.len(suite_bytes) % 2 != 0 or bytes.len(suite_bytes) == 0
+        return Err(TlsMsgBadValue("cipher_suites length", bytes.len(suite_bytes)))
+    var suites: [TlsCipherSuite] = []
+    var i = 0
+    while i < bytes.len(suite_bytes)
+        list.push(suites, tlssuite.suite_of_code(rd_u16(suite_bytes, i)!))
+        i = i + 2
+    let (compression, at3) = rd_vec8(body, at2)!
+    if compression != bytes.u8(0)
+        return Err(TlsMsgBadValue("legacy_compression_methods", bytes.len(compression)))
+    let (exts, at4) = rd_exts(body, at3, limits)!
+    rd_end(body, at4)!
+    lift_client_hello(random, session_id, suites, exts, limits)
 
 // Parse a ServerHello body — which may be a HelloRetryRequest, and
 // `is_hello_retry_request` is how a caller finds out.
 pub fn parse_server_hello(body: Bytes,
                           limits: TlsMsgLimits) -> Result<TlsServerHello, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_server_hello")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    rd_u16(body, 0)!
+    let random = rd_bytes(body, 2, 32)!
+    let (echo, at1) = rd_vec8(body, 34)!
+    if bytes.len(echo) > 32
+        return Err(TlsMsgBadValue("legacy_session_id_echo length", bytes.len(echo)))
+    let code = rd_u16(body, at1)!
+    let method = rd_u8(body, at1 + 2)!
+    if method != 0
+        return Err(TlsMsgBadValue("legacy_compression_method", method))
+    let (exts, at2) = rd_exts(body, at1 + 3, limits)!
+    rd_end(body, at2)!
+    only_allowed(exts, [51, 43, 41, 44])!
+    lift_server_hello(random, echo, tlssuite.suite_of_code(code), exts)
 
 // Parse an EncryptedExtensions body, which is an extension list and
 // nothing else.
 pub fn parse_encrypted_extensions(body: Bytes,
                                   limits: TlsMsgLimits) -> Result<[TlsExtension], TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_encrypted_extensions")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    let (exts, end) = rd_exts(body, 0, limits)!
+    rd_end(body, end)!
+    // RFC 8446 section 4.2: these belong to other messages.
+    only_allowed(exts, [0, 10, 16, 42, 14, 15, 1, 50, 65281, 28, 35, 11, 21])!
+    Ok(exts)
 
 // Parse a Certificate body.
 pub fn parse_certificate(body: Bytes,
                          limits: TlsMsgLimits) -> Result<TlsCertificateMsg, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_certificate")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    let (context, at1) = rd_vec8(body, 0)!
+    let (entries_bytes, at2) = rd_vec24(body, at1)!
+    rd_end(body, at2)!
+    var entries: [TlsCertEntry] = []
+    var at = 0
+    while at < bytes.len(entries_bytes)
+        let (cert, next) = rd_vec24(entries_bytes, at)!
+        let (exts, after) = rd_exts(entries_bytes, next, limits)!
+        if list.len(entries) >= limits.max_certificates
+            return Err(TlsMsgTooMany("certificates", list.len(entries) + 1, limits.max_certificates))
+        list.push(entries, TlsCertEntry { cert: cert, extensions: exts })
+        at = after
+    Ok(TlsCertificateMsg { request_context: context, entries: entries })
 
 // Parse a CertificateVerify body.
 pub fn parse_certificate_verify(body: Bytes,
                                 limits: TlsMsgLimits) -> Result<TlsCertVerifyMsg, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_certificate_verify")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    let code = rd_u16(body, 0)!
+    let (sig, end) = rd_vec16(body, 2)!
+    rd_end(body, end)!
+    Ok(TlsCertVerifyMsg { scheme: scheme_of_code(code), signature: sig })
 
 // Parse a Finished body, which is one verify_data field whose length is
 // the hash's and is not on the wire.
 pub fn parse_finished(body: Bytes, hash_len: Int) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_finished")
+    if bytes.len(body) != hash_len
+        Err(TlsMsgBadLength(0, hash_len, bytes.len(body)))
+    else
+        Ok(bytes.clone(body))
 
 // Parse a NewSessionTicket body.
 pub fn parse_ticket(body: Bytes, limits: TlsMsgLimits) -> Result<TlsTicket, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_ticket")
+    if bytes.len(body) > limits.max_message_bytes
+        return Err(TlsMsgOverLong(bytes.len(body), limits.max_message_bytes))
+    let lifetime = rd_u32(body, 0)!
+    let age_add = rd_u32(body, 4)!
+    let (nonce, at1) = rd_vec8(body, 8)!
+    let (ticket, at2) = rd_vec16(body, at1)!
+    if bytes.len(ticket) == 0
+        return Err(TlsMsgBadValue("ticket length", 0))
+    let (exts, at3) = rd_exts(body, at2, limits)!
+    rd_end(body, at3)!
+    var early = 0
+    match extension_by_kind(exts, TlsUnknownExt(42))
+        Some(e) =>
+            early = rd_u32(e.body, 0)!
+            rd_end(e.body, 4)!
+        None => early = 0
+    Ok(TlsTicket { lifetime: lifetime, age_add: age_add, nonce: nonce, ticket: ticket,
+                   max_early_data: early })
 
 // Parse a KeyUpdate body: whether the peer wants one back.
 //
@@ -374,35 +806,68 @@ pub fn parse_ticket(body: Bytes, limits: TlsMsgLimits) -> Result<TlsTicket, TlsM
 // which is the half a naive implementation drops and then cannot
 // decrypt what follows.
 pub fn parse_key_update(body: Bytes) -> Result<Bool, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.parse_key_update")
+    let v = rd_u8(body, 0)!
+    rd_end(body, 1)!
+    if v == 0
+        Ok(false)
+    elif v == 1
+        Ok(true)
+    else
+        Err(TlsMsgBadValue("key_update_request", v))
 
 // Write a ClientHello, header included.
+//
+// The extensions are written from `extensions`, in order; the other
+// lifted fields are views of that list and are not read.  `random`
+// must be 32 bytes and the session id at most 32.
 pub fn write_client_hello(ch: TlsClientHello) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_client_hello")
+    if bytes.len(ch.random) != 32
+        return Err(TlsMsgBadValue("random length", bytes.len(ch.random)))
+    if bytes.len(ch.legacy_session_id) > 32
+        return Err(TlsMsgBadValue("legacy_session_id length", bytes.len(ch.legacy_session_id)))
+    if list.len(ch.suites) == 0
+        return Err(TlsMsgBadValue("cipher_suites count", 0))
+    var suites = bytes.zeros(0)
+    for s in ch.suites
+        suites = suites + bytes.u16_be(tlssuite.suite_code(s))
+    let body = bytes.u16_be(0x0303) + ch.random + vec8(ch.legacy_session_id)! + vec16(suites)!
+             + bytes.u8(1) + bytes.u8(0) + write_exts(ch.extensions)!
+    with_header(TlsClientHelloKind, body)
 
 // Write a ServerHello, header included.
+//
+// As for the ClientHello, the extensions are written from `extensions`.
 pub fn write_server_hello(sh: TlsServerHello) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_server_hello")
+    if bytes.len(sh.random) != 32
+        return Err(TlsMsgBadValue("random length", bytes.len(sh.random)))
+    if bytes.len(sh.legacy_session_id_echo) > 32
+        return Err(TlsMsgBadValue("legacy_session_id_echo length", bytes.len(sh.legacy_session_id_echo)))
+    let body = bytes.u16_be(0x0303) + sh.random + vec8(sh.legacy_session_id_echo)!
+             + bytes.u16_be(tlssuite.suite_code(sh.suite)) + bytes.u8(0) + write_exts(sh.extensions)!
+    with_header(TlsServerHelloKind, body)
 
 // Write an EncryptedExtensions message.
 pub fn write_encrypted_extensions(exts: [TlsExtension]) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_encrypted_extensions")
+    with_header(TlsEncryptedExtensionsKind, write_exts(exts)!)
 
 // Write a Certificate message.
 pub fn write_certificate(m: TlsCertificateMsg) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_certificate")
+    var entries = bytes.zeros(0)
+    for e in m.entries
+        entries = entries + vec24(e.cert)! + write_exts(e.extensions)!
+    with_header(TlsCertificateKind, vec8(m.request_context)! + vec24(entries)!)
 
 // Write a CertificateVerify message.
 pub fn write_certificate_verify(m: TlsCertVerifyMsg) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_certificate_verify")
+    with_header(TlsCertificateVerifyKind, bytes.u16_be(scheme_code(m.scheme)) + vec16(m.signature)!)
 
 // Write a Finished message around a verify_data value.
 pub fn write_finished(verify_data: Bytes) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_finished")
+    with_header(TlsFinishedKind, verify_data)
 
 // Write a KeyUpdate message.
 pub fn write_key_update(request_reply: Bool) -> Result<Bytes, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.write_key_update")
+    with_header(TlsKeyUpdateKind, bytes.u8(if request_reply then 1 else 0))
 
 // Whether this ServerHello is a HelloRetryRequest.
 //
@@ -410,12 +875,12 @@ pub fn write_key_update(request_reply: Bool) -> Result<Bytes, TlsMsgFault> []
 // compared in full.  A client that skipped it installs keys from a key
 // share the server did not send.
 pub fn is_hello_retry_request(sh: TlsServerHello) -> Bool []
-    todo("tls-nv.tlsmsg.is_hello_retry_request")
+    sh.random == hello_retry_random()
 
 // The 32-byte constant that marks a HelloRetryRequest, for a caller
 // writing one.
 pub fn hello_retry_random() -> Bytes []
-    todo("tls-nv.tlsmsg.hello_retry_random")
+    hashing.sha256(bytes.from_str("HelloRetryRequest"))
 
 // The version the peer actually selected, out of `supported_versions`.
 //
@@ -424,7 +889,31 @@ pub fn hello_retry_random() -> Bytes []
 // 1.3, and that is `TlsMsgExtensionMissing` rather than a version
 // number a caller might act on.
 pub fn selected_version(sh: TlsServerHello) -> Result<Int, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.selected_version")
+    match extension_by_kind(sh.extensions, TlsSupportedVersionsExt)
+        None => Err(TlsMsgExtensionMissing(TlsSupportedVersionsExt))
+        Some(e) =>
+            let v = rd_u16(e.body, 0)!
+            rd_end(e.body, 2)!
+            if v != 0x0304
+                Err(TlsMsgUnsupportedVersion(v))
+            else
+                Ok(v)
+
+// Whether a ClientHello offers TLS 1.3 in its `supported_versions`.
+pub fn offers_tls13(ch: TlsClientHello) -> Bool []
+    match extension_by_kind(ch.extensions, TlsSupportedVersionsExt)
+        None => false
+        Some(e) =>
+            match rd_vec8(e.body, 0)
+                Err(_) => false
+                Ok((list_bytes, _)) =>
+                    var found = false
+                    var at = 0
+                    while at + 1 < bytes.len(list_bytes)
+                        if (bytes.u16_be_at(list_bytes, at) ?? 0) == 0x0304
+                            found = true
+                        at = at + 2
+                    found
 
 // The SNI host a ClientHello carried, or `None`.
 //
@@ -432,7 +921,10 @@ pub fn selected_version(sh: TlsServerHello) -> Result<Int, TlsMsgFault> []
 // treated the two the same serves its default certificate to a client
 // that asked for a name it does not have.
 pub fn server_name_of(ch: TlsClientHello) -> ?Str []
-    todo("tls-nv.tlsmsg.server_name_of")
+    if ch.server_name == ""
+        None
+    else
+        Some(ch.server_name)
 
 // Pick an ALPN protocol: the first of the server's supported list that
 // the client offered.
@@ -442,7 +934,11 @@ pub fn server_name_of(ch: TlsClientHello) -> ?Str []
 // server that let the client choose has let the client downgrade it to
 // whichever protocol it handles worst.
 pub fn alpn_pick(offered: [Str], supported: [Str]) -> ?Str []
-    todo("tls-nv.tlsmsg.alpn_pick")
+    var picked: ?Str = None
+    for want in supported
+        if picked == None and list.contains(offered, want)
+            picked = Some(want)
+    picked
 
 // The content a CertificateVerify signature is over: 64 spaces, the
 // role's label, a zero byte, then the transcript hash.
@@ -453,19 +949,65 @@ pub fn alpn_pick(offered: [Str], supported: [Str]) -> ?Str []
 // function that could guess wrong in the direction that costs
 // something.
 pub fn verify_context(role: TlsRole, transcript_hash: Bytes) -> Bytes []
-    todo("tls-nv.tlsmsg.verify_context")
+    let label = match role
+        TlsServerRole => "TLS 1.3, server CertificateVerify"
+        TlsClientRole => "TLS 1.3, client CertificateVerify"
+    var spaces = bytes.zeros(64)
+    for i in 0..64
+        bytes.set_u8(spaces, i, 32)
+    spaces + bytes.from_str(label) + bytes.u8(0) + transcript_hash
 
 // Build a `server_name` extension.
 pub fn server_name_extension(host: Str) -> Result<TlsExtension, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.server_name_extension")
+    if str.len(host) == 0 or str.len(host) > 65531
+        Err(TlsMsgBadValue("host name length", str.len(host)))
+    else
+        let entry = bytes.u8(0) + vec16(bytes.from_str(host))!
+        Ok(TlsExtension { kind: TlsServerNameExt, body: vec16(entry)! })
 
 // Build an `application_layer_protocol_negotiation` extension.
 pub fn alpn_extension(protocols: [Str]) -> Result<TlsExtension, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.alpn_extension")
+    var names = bytes.zeros(0)
+    for p in protocols
+        if str.len(p) == 0
+            return Err(TlsMsgBadValue("ALPN protocol length", 0))
+        names = names + vec8(bytes.from_str(p))!
+    Ok(TlsExtension { kind: TlsAlpnExt, body: vec16(names)! })
 
 // Build a `key_share` extension from the entries a caller generated.
 pub fn key_share_extension(entries: [TlsKeyShareEntry]) -> Result<TlsExtension, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.key_share_extension")
+    var out = bytes.zeros(0)
+    for e in entries
+        out = out + bytes.u16_be(group_code(e.group)) + vec16(e.key_exchange)!
+    Ok(TlsExtension { kind: TlsKeyShareExt, body: vec16(out)! })
+
+// The server's `key_share` extension: one entry, with no list around it.
+pub fn server_key_share_extension(entry: TlsKeyShareEntry) -> Result<TlsExtension, TlsMsgFault> []
+    Ok(TlsExtension { kind: TlsKeyShareExt,
+                      body: bytes.u16_be(group_code(entry.group)) + vec16(entry.key_exchange)! })
+
+// A HelloRetryRequest's `key_share` extension: the group the client
+// must retry with.
+pub fn retry_key_share_extension(group: TlsNamedGroup) -> TlsExtension []
+    TlsExtension { kind: TlsKeyShareExt, body: bytes.u16_be(group_code(group)) }
+
+// A `supported_groups` extension.
+pub fn supported_groups_extension(groups: [TlsNamedGroup]) -> Result<TlsExtension, TlsMsgFault> []
+    var out = bytes.zeros(0)
+    for g in groups
+        out = out + bytes.u16_be(group_code(g))
+    Ok(TlsExtension { kind: TlsSupportedGroupsExt, body: vec16(out)! })
+
+// A `signature_algorithms` extension.
+pub fn signature_algorithms_extension(schemes: [TlsSigScheme]) -> Result<TlsExtension, TlsMsgFault> []
+    var out = bytes.zeros(0)
+    for sc in schemes
+        out = out + bytes.u16_be(scheme_code(sc))
+    Ok(TlsExtension { kind: TlsSignatureAlgorithmsExt, body: vec16(out)! })
+
+// A `psk_key_exchange_modes` extension offering psk_dhe_ke only.
+pub fn psk_modes_extension() -> TlsExtension []
+    TlsExtension { kind: TlsPskKeyExchangeModesExt, body: bytes.u8(1) + bytes.u8(1) }
 
 // Build the `supported_versions` extension that says TLS 1.3 and
 // nothing else.
@@ -474,7 +1016,11 @@ pub fn key_share_extension(entries: [TlsKeyShareEntry]) -> Result<TlsExtension, 
 // downgrade something a middlebox can force, and this package does not
 // implement 1.2 to fall back to.
 pub fn supported_versions_extension(role: TlsRole) -> Result<TlsExtension, TlsMsgFault> []
-    todo("tls-nv.tlsmsg.supported_versions_extension")
+    match role
+        TlsClientRole => Ok(TlsExtension { kind: TlsSupportedVersionsExt,
+                                           body: bytes.u8(2) + bytes.u16_be(0x0304) })
+        TlsServerRole => Ok(TlsExtension { kind: TlsSupportedVersionsExt,
+                                           body: bytes.u16_be(0x0304) })
 
 // What went wrong with a handshake message, in one line.
 //
@@ -490,4 +1036,26 @@ pub fn supported_versions_extension(role: TlsRole) -> Result<TlsExtension, TlsMs
 // ```
 impl Error for TlsMsgFault
     fn message(self) -> Str
-        todo("tls-nv.tlsmsg.TlsMsgFault.message")
+        match self
+            TlsMsgTruncated(at) =>
+                "tls message: ends early, at offset ${at}"
+            TlsMsgBadLength(at, declared, available) =>
+                "tls message: at offset ${at} a length of ${declared} was declared and ${available} bytes remain"
+            TlsMsgOverLong(length, limit) =>
+                "tls message: ${length} bytes is over the ${limit}-byte limit"
+            TlsMsgTooMany(what, count, limit) =>
+                "tls message: ${count} ${what} is over the limit of ${limit}"
+            TlsMsgDuplicateExtension(kind) =>
+                "tls message: extension ${ext_kind_code(kind)} appears twice"
+            TlsMsgExtensionNotAllowed(kind) =>
+                "tls message: extension ${ext_kind_code(kind)} is not allowed in this message"
+            TlsMsgExtensionMissing(kind) =>
+                "tls message: extension ${ext_kind_code(kind)} is missing"
+            TlsMsgUnsupportedVersion(version) =>
+                "tls message: version ${version} is not TLS 1.3"
+            TlsMsgUnexpected(saw) =>
+                "tls message: type ${msg_kind_code(saw)} where another was required"
+            TlsMsgTrailing(at, extra) =>
+                "tls message: ${extra} trailing byte(s) at offset ${at}"
+            TlsMsgBadValue(what, value) =>
+                "tls message: ${what} has the value ${value}, which is not allowed"

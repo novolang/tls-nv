@@ -1,0 +1,690 @@
+// tlsmsg_tests.nv — the handshake message codecs.
+//
+// The RFC 8448 messages (section 3's ClientHello, ServerHello,
+// EncryptedExtensions, Certificate, CertificateVerify, Finished and
+// NewSessionTicket, and section 5's HelloRetryRequest) are parsed and
+// then written back, and the writer must reproduce the RFC's bytes.
+// The malformed messages were assembled by a small Python program from
+// RFC 8446's wire layouts.
+
+use std.test
+use std.bytes
+use std.list
+use tlsmsg
+use tlssuite
+
+fn hx(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+// A message with its four-byte header removed.
+fn body_of(m: Bytes) -> Bytes
+    bytes.slice(m, 4, bytes.len(m))
+
+fn lim() -> TlsMsgLimits
+    tlsmsg.default_limits()
+
+fn hexr(r: Result<Bytes, TlsMsgFault>) -> Str
+    match r
+        Ok(b) => bytes.to_hex(b)
+        Err(e) => e.message()
+
+fn m_ch() -> Bytes
+    hx("010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001")
+
+fn m_sh() -> Bytes
+    hx("020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304")
+
+fn m_ee() -> Bytes
+    hx("080000240022000a00140012001d00170018001901000101010201030104001c0002400100000000")
+
+fn m_cert() -> Bytes
+    hx("0b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de10000")
+
+fn m_cv() -> Bytes
+    hx("0f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3")
+
+fn m_fin() -> Bytes
+    hx("140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
+
+fn m_nst() -> Bytes
+    hx("040000c90000001efad6aac502000000b22c035d829359ee5ff7af4ec900000000262a6494dc486d2c8a34cb33fa90bf1b0070ad3c498883c9367c09a2be785abc55cd226097a3a982117283f82a03a143efd3ff5dd36d64e861be7fd61d2827db279cce145077d454a3664d4e6da4d29ee03725a6a4dafcd0fc67d2aea70529513e3da2677fa5906c5b3f7d8f92f228bda40dda721470f9fbf297b5aea617646fac5c03272e970727c621a79141ef5f7de6505e5bfbc388e93343694093934ae4d3570008002a000400000400")
+
+fn m_hrr() -> Bytes
+    hx("020000ac0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000084003300020017002c0074007271dcd04bb88bc3189119398a00000000eefafc76c146b823b096f8aacad365dd0030953f4edf625636e5f21bb2e23fcc654b1b5b40318d10d137abcbb87574e36e8a1f025f7dfa5d6e50781b5eda4aa15b0c8be778257d16aa3030e9e7841dd9e4c0342267e8ca0caf571fb2b7cff0f934b0002b00020304")
+
+fn c_dup() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100000e002b0003020304002b0003020304")
+
+fn c_badcomp() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101010000")
+
+fn c_oddsuites() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000313011301000000")
+
+fn c_nosuites() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000001000000")
+
+fn c_longsid() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111210101010101010101010101010101010101010101010101010101010101010101010002130101000000")
+
+fn c_threeext() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000019002b0003020304000a00060004001d0017000d000400020403")
+
+fn c_trailing() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000007002b000302030400")
+
+fn c_v12() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000007002b0003020303")
+
+fn c_nosv() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100000a000a00060004001d0017")
+
+fn c_sgodd() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000009000a00050003001d00")
+
+fn c_sigodd() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000007000d0003000104")
+
+fn c_alpnempty() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100000700100003000100")
+
+fn c_alpn3() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100001700100013001102683208687474702f312e310473706479")
+
+fn c_shares2() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100006f0033006b0069001d00200101010101010101010101010101010101010101010101010101010101010101001700410404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404")
+
+fn c_sni() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100001400000010000e00000b6578616d706c652e636f6d")
+
+fn c_sni_other() -> Bytes
+    hx("030311111111111111111111111111111111111111111111111111111111111111110000021301010000180000001400120100037a7a7a000009612e6578616d706c65")
+
+fn c_sni_empty() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000006000000020000")
+
+fn c_sni_trail() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100000b0000000700040000017800")
+
+fn c_share_trail() -> Bytes
+    hx("0303111111111111111111111111111111111111111111111111111111111111111100000213010100000700330003000000")
+
+fn c_sv_bad() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000006002b00020503")
+
+fn c_sv_two() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000009002b00050403030304")
+
+fn c_sv_odd() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000008002b000403030304")
+
+fn c_trunc_ext() -> Bytes
+    hx("03031111111111111111111111111111111111111111111111111111111111111111000002130101000005")
+
+fn c_sh_ok() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100002e00330024001d00200707070707070707070707070707070707070707070707070707070707070707002b00020304")
+
+fn c_sh_psk() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100003400330024001d00200707070707070707070707070707070707070707070707070707070707070707002b00020304002900020003")
+
+fn c_sh_psk_bad() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100000700290003000300")
+
+fn c_sh_notallowed() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100000a00000000002b00020304")
+
+fn c_sh_nosv() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100002800330024001d00200707070707070707070707070707070707070707070707070707070707070707")
+
+fn c_sh_v12() -> Bytes
+    hx("03032222222222222222222222222222222222222222222222222222222222222222001301000006002b00020303")
+
+fn c_sh_svbad() -> Bytes
+    hx("03032222222222222222222222222222222222222222222222222222222222222222001301000005002b000103")
+
+fn c_sh_badmethod() -> Bytes
+    hx("03032222222222222222222222222222222222222222222222222222222222222222001301010006002b00020304")
+
+fn c_sh_longecho() -> Bytes
+    hx("03032222222222222222222222222222222222222222222222222222222222222222210101010101010101010101010101010101010101010101010101010101010101011301000006002b00020304")
+
+fn c_sh_hrr_cookie() -> Bytes
+    hx("0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c001301000018002b00020304003300020017002c00080006636f6f6b6965")
+
+fn c_sh_hrr_trail() -> Bytes
+    hx("0303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c00130100000d002b0002030400330003001700")
+
+fn c_sh_share_trail() -> Bytes
+    hx("0303222222222222222222222222222222222222222222222222222222222222222200130100001000330006001d00010700002b00020304")
+
+fn c_ee_ok() -> Bytes
+    hx("000d00100005000302683200000000")
+
+fn c_ee_keyshare() -> Bytes
+    hx("000800330004001d0000")
+
+fn c_ee_trail() -> Bytes
+    hx("000000")
+
+fn c_cert_ok() -> Bytes
+    hx("02010200001a0000054345525431000000000543455254320006001200020001")
+
+fn c_cert_many() -> Bytes
+    hx("00000012000001410000000001410000000001410000")
+
+fn c_cert_trail() -> Bytes
+    hx("0000000600000141000000")
+
+fn c_cert_trunc() -> Bytes
+    hx("0000000a616263")
+
+fn c_cv_ok() -> Bytes
+    hx("080400097369672d6279746573")
+
+fn c_cv_trail() -> Bytes
+    hx("0804000373696700")
+
+fn c_tk_ok() -> Bytes
+    hx("00001c200102030402000100065449434b45540000")
+
+fn c_tk_early() -> Bytes
+    hx("00001c200102030402000100065449434b45540008002a000400004000")
+
+fn c_tk_early_bad() -> Bytes
+    hx("00001c200102030402000100065449434b45540006002a00020001")
+
+fn c_tk_empty() -> Bytes
+    hx("00001c200102030402000100000000")
+
+fn c_tk_trail() -> Bytes
+    hx("00001c200102030402000100065449434b4554000000")
+
+
+fn ch_err(body: Bytes) -> Str
+    match tlsmsg.parse_client_hello(body, lim())
+        Ok(_) => "parsed"
+        Err(e) => e.message()
+
+fn sh_err(body: Bytes) -> Str
+    match tlsmsg.parse_server_hello(body, lim())
+        Ok(_) => "parsed"
+        Err(e) => e.message()
+
+fn ch_of(body: Bytes) -> TlsClientHello
+    match tlsmsg.parse_client_hello(body, lim())
+        Ok(c) => c
+        Err(_) => TlsClientHello { random: bytes.zeros(0), legacy_session_id: bytes.zeros(0), suites: [],
+                                   server_name: "failed", groups: [], schemes: [], key_shares: [], alpn: [],
+                                   extensions: [] }
+
+fn sh_of(body: Bytes) -> TlsServerHello
+    match tlsmsg.parse_server_hello(body, lim())
+        Ok(s) => s
+        Err(_) => TlsServerHello { random: bytes.zeros(0), legacy_session_id_echo: bytes.zeros(0),
+                                   suite: TlsUnknownSuite(0), key_share: None, retry_group: None,
+                                   selected_psk: None, extensions: [] }
+
+@test
+fn test_rfc8448_client_hello() [io]
+    test.case("the ClientHello of RFC 8448 3 parses into its fields")
+    let ch = ch_of(body_of(m_ch()))
+    test.assert_eq_str(bytes.to_hex(ch.random), "cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7")
+    test.assert_eq(bytes.len(ch.legacy_session_id), 0)
+    test.assert_eq(list.len(ch.suites), 3)
+    test.assert_eq(tlssuite.suite_code(ch.suites[0]), 0x1301)
+    test.assert_eq(tlssuite.suite_code(ch.suites[1]), 0x1303)
+    test.assert_eq(tlssuite.suite_code(ch.suites[2]), 0x1302)
+    test.assert_eq_str(ch.server_name, "server")
+    test.assert_eq(list.len(ch.groups), 9)
+    test.assert_eq(tlsmsg.group_code(ch.groups[0]), 0x1d)
+    test.assert_eq(list.len(ch.schemes), 15)
+    test.assert_eq(list.len(ch.key_shares), 1)
+    test.assert_eq(tlsmsg.group_code(ch.key_shares[0].group), 0x1d)
+    test.assert_eq_str(bytes.to_hex(ch.key_shares[0].key_exchange), "99381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c")
+    test.assert_eq(list.len(ch.alpn), 0)
+    test.assert_eq(list.len(ch.extensions), 9)
+    test.assert(tlsmsg.offers_tls13(ch))
+    test.assert_eq_str(tlsmsg.server_name_of(ch) ?? "none", "server")
+
+    test.case("and writes back to the RFC's bytes")
+    test.assert_eq_str(hexr(tlsmsg.write_client_hello(ch)), bytes.to_hex(m_ch()))
+
+    test.case("the header names the kind and the body length")
+    match tlsmsg.msg_head_at(m_ch(), 0, lim())
+        Ok((kind, n)) =>
+            test.assert_eq(tlsmsg.msg_kind_code(kind), 1)
+            test.assert_eq(n, 192)
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_rfc8448_server_side_messages() [io]
+    test.case("the ServerHello of RFC 8448 3")
+    let sh = sh_of(body_of(m_sh()))
+    test.assert_eq(tlssuite.suite_code(sh.suite), 0x1301)
+    test.assert(not tlsmsg.is_hello_retry_request(sh))
+    match sh.key_share
+        Some(e) =>
+            test.assert_eq(tlsmsg.group_code(e.group), 0x1d)
+            test.assert_eq_str(bytes.to_hex(e.key_exchange), "c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f")
+        None => test.fail("a ServerHello carries a key share")
+    test.assert(sh.retry_group == None)
+    test.assert(sh.selected_psk == None)
+    match tlsmsg.selected_version(sh)
+        Ok(v) => test.assert_eq(v, 0x0304)
+        Err(e) => test.fail(e.message())
+    test.assert_eq_str(hexr(tlsmsg.write_server_hello(sh)), bytes.to_hex(m_sh()))
+
+    test.case("the EncryptedExtensions of RFC 8448 3 round-trip")
+    match tlsmsg.parse_encrypted_extensions(body_of(m_ee()), lim())
+        Ok(exts) =>
+            test.assert_eq(list.len(exts), 3)
+            test.assert_eq_str(hexr(tlsmsg.write_encrypted_extensions(exts)), bytes.to_hex(m_ee()))
+        Err(e) => test.fail(e.message())
+
+    test.case("the Certificate of RFC 8448 3 round-trips and holds one certificate")
+    match tlsmsg.parse_certificate(body_of(m_cert()), lim())
+        Ok(c) =>
+            test.assert_eq(bytes.len(c.request_context), 0)
+            test.assert_eq(list.len(c.entries), 1)
+            test.assert_eq(bytes.len(c.entries[0].cert), 432)
+            test.assert_eq_str(hexr(tlsmsg.write_certificate(c)), bytes.to_hex(m_cert()))
+        Err(e) => test.fail(e.message())
+
+    test.case("the CertificateVerify of RFC 8448 3 round-trips")
+    match tlsmsg.parse_certificate_verify(body_of(m_cv()), lim())
+        Ok(v) =>
+            test.assert_eq(tlsmsg.scheme_code(v.scheme), 0x0804)
+            test.assert_eq(bytes.len(v.signature), 128)
+            test.assert_eq_str(hexr(tlsmsg.write_certificate_verify(v)), bytes.to_hex(m_cv()))
+        Err(e) => test.fail(e.message())
+
+    test.case("the Finished of RFC 8448 3 round-trips")
+    match tlsmsg.parse_finished(body_of(m_fin()), 32)
+        Ok(v) => test.assert_eq_str(hexr(tlsmsg.write_finished(v)), bytes.to_hex(m_fin()))
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_finished(body_of(m_fin()), 48)
+        Err(e) => test.assert_eq_str(e.message(), "tls message: at offset 0 a length of 48 was declared and 32 bytes remain")
+        Ok(_) => test.fail("wrong hash length")
+
+    test.case("the NewSessionTicket of RFC 8448 3")
+    match tlsmsg.parse_ticket(body_of(m_nst()), lim())
+        Ok(t) =>
+            test.assert_eq(t.lifetime, 30)
+            test.assert_eq(t.age_add, 0xfad6aac5)
+            test.assert_eq_str(bytes.to_hex(t.nonce), "0000")
+            test.assert_eq(bytes.len(t.ticket), 178)
+            test.assert_eq(t.max_early_data, 1024)
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_rfc8448_hello_retry_request() [io]
+    test.case("a HelloRetryRequest is a ServerHello with the constant random")
+    let sh = sh_of(body_of(m_hrr()))
+    test.assert(tlsmsg.is_hello_retry_request(sh))
+    test.assert_eq_str(bytes.to_hex(sh.random), bytes.to_hex(tlsmsg.hello_retry_random()))
+    test.assert_eq_str(bytes.to_hex(tlsmsg.hello_retry_random()), "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+    test.assert(sh.key_share == None)
+    match sh.retry_group
+        Some(g) => test.assert_eq(tlsmsg.group_code(g), 0x17)
+        None => test.fail("the retry group")
+    test.assert_eq_str(hexr(tlsmsg.write_server_hello(sh)), bytes.to_hex(m_hrr()))
+
+@test
+fn test_client_hello_refusals() [io]
+    test.case("a duplicate extension names the extension")
+    test.assert_eq_str(ch_err(c_dup()), "tls message: extension 43 appears twice")
+    test.case("compression other than null")
+    test.assert_eq_str(ch_err(c_badcomp()), "tls message: legacy_compression_methods has the value 1, which is not allowed")
+    test.case("cipher suites: odd length, empty")
+    test.assert_eq_str(ch_err(c_oddsuites()), "tls message: cipher_suites length has the value 3, which is not allowed")
+    test.assert_eq_str(ch_err(c_nosuites()), "tls message: cipher_suites length has the value 0, which is not allowed")
+    test.case("a session id past 32 bytes")
+    test.assert_eq_str(ch_err(c_longsid()), "tls message: legacy_session_id length has the value 33, which is not allowed")
+    test.case("too many extensions for the limits")
+    let small = TlsMsgLimits { max_message_bytes: 4096, max_extensions: 2, max_certificates: 4, max_alpn_protocols: 2, max_key_shares: 1 }
+    match tlsmsg.parse_client_hello(c_threeext(), small)
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 3 extensions is over the limit of 2")
+        Ok(_) => test.fail("three extensions")
+    test.case("trailing bytes after the extensions")
+    test.assert_eq_str(ch_err(c_trailing()), "tls message: 1 trailing byte(s) at offset 50")
+    test.case("a body over the message limit")
+    match tlsmsg.parse_client_hello(c_dup(), TlsMsgLimits { max_message_bytes: 10, max_extensions: 2, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 57 bytes is over the 10-byte limit")
+        Ok(_) => test.fail("over the limit")
+    test.case("a truncated body")
+    test.assert_eq_str(ch_err(bytes.slice(c_sni(), 0, 20)), "tls message: at offset 2 a length of 32 was declared and 18 bytes remain")
+    test.assert_eq_str(ch_err(bytes.zeros(1)), "tls message: ends early, at offset 0")
+    test.assert_eq_str(ch_err(c_trunc_ext()), "tls message: at offset 43 a length of 5 was declared and 0 bytes remain")
+    test.case("malformed extension bodies")
+    test.assert_eq_str(ch_err(c_sgodd()), "tls message: at offset 0 a length of 3 was declared and 2 bytes remain")
+    test.assert_eq_str(ch_err(c_sigodd()), "tls message: at offset 0 a length of 1 was declared and 0 bytes remain")
+    test.assert_eq_str(ch_err(c_alpnempty()), "tls message: ALPN protocol length has the value 0, which is not allowed")
+    test.assert_eq_str(ch_err(c_sni_trail()), "tls message: 1 trailing byte(s) at offset 6")
+    test.assert_eq_str(ch_err(c_share_trail()), "tls message: 1 trailing byte(s) at offset 2")
+
+@test
+fn test_client_hello_fields() [io]
+    test.case("the ALPN list in the client's order, and the limit on it")
+    let a = ch_of(c_alpn3())
+    test.assert_eq_str(a.alpn[0], "h2")
+    test.assert_eq_str(a.alpn[1], "http/1.1")
+    test.assert_eq(list.len(a.alpn), 3)
+    let two = TlsMsgLimits { max_message_bytes: 4096, max_extensions: 8, max_certificates: 4, max_alpn_protocols: 2, max_key_shares: 1 }
+    match tlsmsg.parse_client_hello(c_alpn3(), two)
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 3 ALPN protocols is over the limit of 2")
+        Ok(_) => test.fail("three protocols")
+
+    test.case("key shares and the limit on them")
+    test.assert_eq(list.len(ch_of(c_shares2()).key_shares), 2)
+    match tlsmsg.parse_client_hello(c_shares2(), two)
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 2 key shares is over the limit of 1")
+        Ok(_) => test.fail("two shares")
+
+    test.case("server name: the host_name entry, none, and an empty list")
+    test.assert_eq_str(tlsmsg.server_name_of(ch_of(c_sni())) ?? "none", "example.com")
+    test.assert_eq_str(tlsmsg.server_name_of(ch_of(c_sni_other())) ?? "none", "a.example")
+    test.assert_eq_str(tlsmsg.server_name_of(ch_of(c_sni_empty())) ?? "none", "none")
+    test.assert_eq_str(tlsmsg.server_name_of(ch_of(c_nosv())) ?? "none", "none")
+
+    test.case("supported_versions: TLS 1.3 offered, only 1.2 offered, absent, malformed")
+    test.assert(tlsmsg.offers_tls13(ch_of(c_sv_two())))
+    test.assert(not tlsmsg.offers_tls13(ch_of(c_v12())))
+    test.assert(not tlsmsg.offers_tls13(ch_of(c_nosv())))
+    test.assert(not tlsmsg.offers_tls13(ch_of(c_sv_bad())))
+    test.assert(not tlsmsg.offers_tls13(ch_of(c_sv_odd())))
+
+    test.case("the other lifted lists")
+    let g = ch_of(c_nosv())
+    test.assert_eq(list.len(g.groups), 2)
+    test.assert_eq(tlsmsg.group_code(g.groups[1]), 0x17)
+    let sc = ch_of(c_threeext())
+    test.assert_eq(list.len(sc.schemes), 1)
+    test.assert_eq(tlsmsg.scheme_code(sc.schemes[0]), 0x0403)
+
+@test
+fn test_server_hello_fields() [io]
+    test.case("a selected PSK identity")
+    match sh_of(c_sh_psk()).selected_psk
+        Some(i) => test.assert_eq(i, 3)
+        None => test.fail("the PSK index")
+    test.assert_eq_str(sh_err(c_sh_psk_bad()), "tls message: 1 trailing byte(s) at offset 2")
+    test.case("an extension a ServerHello may not carry")
+    test.assert_eq_str(sh_err(c_sh_notallowed()), "tls message: extension 0 is not allowed in this message")
+    test.case("a ServerHello with no supported_versions is not TLS 1.3")
+    match tlsmsg.selected_version(sh_of(c_sh_nosv()))
+        Err(e) => test.assert_eq_str(e.message(), "tls message: extension 43 is missing")
+        Ok(_) => test.fail("no supported_versions")
+    match tlsmsg.selected_version(sh_of(c_sh_v12()))
+        Err(e) => test.assert_eq_str(e.message(), "tls message: version 771 is not TLS 1.3")
+        Ok(_) => test.fail("1.2")
+    match tlsmsg.selected_version(sh_of(c_sh_svbad()))
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("malformed")
+    test.case("compression, an over-long echo, a trailing byte in a share")
+    test.assert_eq_str(sh_err(c_sh_badmethod()), "tls message: legacy_compression_method has the value 1, which is not allowed")
+    test.assert_eq_str(sh_err(c_sh_longecho()), "tls message: legacy_session_id_echo length has the value 33, which is not allowed")
+    test.assert_eq_str(sh_err(c_sh_share_trail()), "tls message: 1 trailing byte(s) at offset 5")
+    test.case("a HelloRetryRequest with a cookie, and a trailing byte")
+    test.assert(tlsmsg.is_hello_retry_request(sh_of(c_sh_hrr_cookie())))
+    test.assert_eq_str(sh_err(c_sh_hrr_trail()), "tls message: 1 trailing byte(s) at offset 2")
+    test.case("over the message limit, and truncated")
+    match tlsmsg.parse_server_hello(c_sh_ok(), TlsMsgLimits { max_message_bytes: 10, max_extensions: 2, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 86 bytes is over the 10-byte limit")
+        Ok(_) => test.fail("limit")
+    test.assert_eq_str(sh_err(bytes.slice(c_sh_ok(), 0, 40)), "tls message: at offset 40 a length of 46 was declared and 0 bytes remain")
+
+@test
+fn test_other_message_refusals() [io]
+    test.case("EncryptedExtensions: ALPN is fine, key_share is not, a trailing byte, the limit")
+    match tlsmsg.parse_encrypted_extensions(c_ee_ok(), lim())
+        Ok(exts) => test.assert_eq(list.len(exts), 2)
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_encrypted_extensions(c_ee_keyshare(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: extension 51 is not allowed in this message")
+        Ok(_) => test.fail("key_share")
+    match tlsmsg.parse_encrypted_extensions(c_ee_trail(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 1 trailing byte(s) at offset 2")
+        Ok(_) => test.fail("trailing")
+    match tlsmsg.parse_encrypted_extensions(c_ee_ok(), TlsMsgLimits { max_message_bytes: 4, max_extensions: 1, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 15 bytes is over the 4-byte limit")
+        Ok(_) => test.fail("limit")
+
+    test.case("Certificate: context and entry extensions, round trip")
+    match tlsmsg.parse_certificate(c_cert_ok(), lim())
+        Ok(c) =>
+            test.assert_eq_str(bytes.to_hex(c.request_context), "0102")
+            test.assert_eq(list.len(c.entries), 2)
+            test.assert_eq(list.len(c.entries[1].extensions), 1)
+            test.assert_eq_str(hexr(tlsmsg.write_certificate(c)), "0b" + bytes.to_hex(bytes.u8(0)) + bytes.to_hex(bytes.u16_be(bytes.len(c_cert_ok()))) + bytes.to_hex(c_cert_ok()))
+        Err(e) => test.fail(e.message())
+    test.case("Certificate: too many, trailing, truncated, over the limit")
+    let three = TlsMsgLimits { max_message_bytes: 4096, max_extensions: 8, max_certificates: 2, max_alpn_protocols: 1, max_key_shares: 1 }
+    match tlsmsg.parse_certificate(c_cert_many(), three)
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 3 certificates is over the limit of 2")
+        Ok(_) => test.fail("three certificates")
+    match tlsmsg.parse_certificate(c_cert_trail(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 1 trailing byte(s) at offset 10")
+        Ok(_) => test.fail("trailing")
+    match tlsmsg.parse_certificate(c_cert_trunc(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: at offset 4 a length of 10 was declared and 3 bytes remain")
+        Ok(_) => test.fail("truncated")
+    match tlsmsg.parse_certificate(c_cert_ok(), TlsMsgLimits { max_message_bytes: 4, max_extensions: 1, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 32 bytes is over the 4-byte limit")
+        Ok(_) => test.fail("limit")
+
+    test.case("CertificateVerify: trailing and over the limit")
+    match tlsmsg.parse_certificate_verify(c_cv_ok(), lim())
+        Ok(v) => test.assert_eq_str(bytes.to_hex(v.signature), bytes.to_hex(bytes.from_str("sig-bytes")))
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_certificate_verify(c_cv_trail(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 1 trailing byte(s) at offset 7")
+        Ok(_) => test.fail("trailing")
+    match tlsmsg.parse_certificate_verify(c_cv_ok(), TlsMsgLimits { max_message_bytes: 4, max_extensions: 1, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 13 bytes is over the 4-byte limit")
+        Ok(_) => test.fail("limit")
+
+    test.case("NewSessionTicket: no early data, early data, bad early data, empty ticket, trailing, limit")
+    match tlsmsg.parse_ticket(c_tk_ok(), lim())
+        Ok(t) =>
+            test.assert_eq(t.lifetime, 7200)
+            test.assert_eq(t.max_early_data, 0)
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_ticket(c_tk_early(), lim())
+        Ok(t) => test.assert_eq(t.max_early_data, 16384)
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_ticket(c_tk_early_bad(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: ends early, at offset 0")
+        Ok(_) => test.fail("short early data")
+    match tlsmsg.parse_ticket(c_tk_empty(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: ticket length has the value 0, which is not allowed")
+        Ok(_) => test.fail("empty ticket")
+    match tlsmsg.parse_ticket(c_tk_trail(), lim())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 1 trailing byte(s) at offset 21")
+        Ok(_) => test.fail("trailing")
+    match tlsmsg.parse_ticket(c_tk_ok(), TlsMsgLimits { max_message_bytes: 4, max_extensions: 1, max_certificates: 1, max_alpn_protocols: 1, max_key_shares: 1 })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 21 bytes is over the 4-byte limit")
+        Ok(_) => test.fail("limit")
+
+    test.case("KeyUpdate")
+    match tlsmsg.parse_key_update(hx("00"))
+        Ok(b) => test.assert(not b)
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_key_update(hx("01"))
+        Ok(b) => test.assert(b)
+        Err(e) => test.fail(e.message())
+    match tlsmsg.parse_key_update(hx("02"))
+        Err(e) => test.assert_eq_str(e.message(), "tls message: key_update_request has the value 2, which is not allowed")
+        Ok(_) => test.fail("2")
+    match tlsmsg.parse_key_update(hx("0001"))
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("two bytes")
+    match tlsmsg.parse_key_update(bytes.zeros(0))
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("empty")
+    test.assert_eq_str(hexr(tlsmsg.write_key_update(true)), "180000" + "0101")
+    test.assert_eq_str(hexr(tlsmsg.write_key_update(false)), "180000" + "0100")
+
+@test
+fn test_head_and_tables() [io]
+    test.case("a header needs four bytes and obeys the limit")
+    match tlsmsg.msg_head_at(hx("0b00"), 0, lim())
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("short header")
+    match tlsmsg.msg_head_at(hx("0b010000"), 0, lim())
+        Err(e) => test.fail(e.message())
+        Ok((_, n)) => test.assert_eq(n, 65536)
+    match tlsmsg.msg_head_at(hx("0b010000"), 0, tlsmsg.embedded_limits())
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 65536 bytes is over the 16384-byte limit")
+        Ok(_) => test.fail("over the embedded limit")
+
+    test.case("message kinds")
+    for code in [1, 2, 4, 5, 8, 11, 13, 15, 20, 24]
+        test.assert_eq(tlsmsg.msg_kind_code(tlsmsg.msg_kind_of_code(code)), code)
+    test.assert_eq(tlsmsg.msg_kind_code(tlsmsg.msg_kind_of_code(99)), 99)
+
+    test.case("groups")
+    test.assert_eq(tlsmsg.group_code(tlsmsg.group_of_code(0x1d)), 0x1d)
+    test.assert_eq(tlsmsg.group_code(tlsmsg.group_of_code(0x17)), 0x17)
+    test.assert_eq(tlsmsg.group_code(tlsmsg.group_of_code(0x18)), 0x18)
+    test.assert_eq(tlsmsg.group_code(tlsmsg.group_of_code(0x9999)), 0x9999)
+    test.assert_eq(tlsmsg.group_key_bytes(TlsX25519Group), 32)
+    test.assert_eq(tlsmsg.group_key_bytes(TlsSecp256r1Group), 65)
+    test.assert_eq(tlsmsg.group_key_bytes(TlsSecp384r1Group), 97)
+    test.assert_eq(tlsmsg.group_key_bytes(TlsUnknownGroup(5)), 0)
+    test.assert(tlsmsg.group_is_available(TlsX25519Group))
+    test.assert(tlsmsg.group_is_available(TlsSecp256r1Group))
+    test.assert(not tlsmsg.group_is_available(TlsSecp384r1Group))
+    test.assert(not tlsmsg.group_is_available(TlsUnknownGroup(5)))
+    test.assert_eq(list.len(tlsmsg.default_groups()), 2)
+
+    test.case("signature schemes")
+    for code in [0x0403, 0x0503, 0x0804, 0x0805, 0x0807, 0x0101]
+        test.assert_eq(tlsmsg.scheme_code(tlsmsg.scheme_of_code(code)), code)
+    test.assert_eq(list.len(tlsmsg.default_schemes()), 3)
+
+    test.case("extension kinds")
+    for code in [0, 10, 13, 16, 41, 43, 45, 51, 9999]
+        test.assert_eq(tlsmsg.ext_kind_code(tlsmsg.ext_kind_of_code(code)), code)
+    let exts = [TlsExtension { kind: TlsAlpnExt, body: hx("01") }, TlsExtension { kind: TlsAlpnExt, body: hx("02") }]
+    match tlsmsg.extension_by_kind(exts, TlsAlpnExt)
+        Some(e) => test.assert_eq_str(bytes.to_hex(e.body), "01")
+        None => test.fail("first of a kind")
+    test.assert(tlsmsg.extension_by_kind(exts, TlsKeyShareExt) == None)
+
+
+fn ext_ok(r: Result<TlsExtension, TlsMsgFault>) -> TlsExtension
+    match r
+        Ok(e) => e
+        Err(_) => TlsExtension { kind: TlsUnknownExt(65535), body: bytes.zeros(0) }
+
+@test
+fn test_builders_and_writers() [io]
+    test.case("a ClientHello built from extensions parses back to the same fields")
+    let share = TlsKeyShareEntry { group: TlsX25519Group, key_exchange: bytes.zeros(32) }
+    let share2 = TlsKeyShareEntry { group: TlsSecp256r1Group, key_exchange: bytes.zeros(65) }
+    var exts: [TlsExtension] = []
+    list.push(exts, ext_ok(tlsmsg.server_name_extension("example.org")))
+    list.push(exts, ext_ok(tlsmsg.supported_versions_extension(TlsClientRole)))
+    list.push(exts, ext_ok(tlsmsg.supported_groups_extension(tlsmsg.default_groups())))
+    list.push(exts, ext_ok(tlsmsg.signature_algorithms_extension(tlsmsg.default_schemes())))
+    list.push(exts, ext_ok(tlsmsg.alpn_extension(["h2", "http/1.1"])))
+    list.push(exts, ext_ok(tlsmsg.key_share_extension([share, share2])))
+    list.push(exts, tlsmsg.psk_modes_extension())
+    match tlsmsg.lift_client_hello(bytes.zeros(32), hx("0102"), tlssuite.default_suites(), exts, lim())
+        Err(e) => test.fail(e.message())
+        Ok(ch) =>
+            test.assert_eq_str(ch.server_name, "example.org")
+            test.assert_eq(list.len(ch.groups), 2)
+            test.assert_eq(list.len(ch.schemes), 3)
+            test.assert_eq(list.len(ch.key_shares), 2)
+            test.assert_eq_str(ch.alpn[1], "http/1.1")
+            test.assert(tlsmsg.offers_tls13(ch))
+            match tlsmsg.write_client_hello(ch)
+                Err(e) => test.fail(e.message())
+                Ok(wire) =>
+                    match tlsmsg.parse_client_hello(body_of(wire), lim())
+                        Err(e) => test.fail(e.message())
+                        Ok(back) =>
+                            test.assert_eq_str(back.server_name, "example.org")
+                            test.assert_eq(list.len(back.suites), 3)
+                            test.assert_eq_str(bytes.to_hex(back.legacy_session_id), "0102")
+                            test.assert_eq_str(hexr(tlsmsg.write_client_hello(back)), bytes.to_hex(wire))
+
+    test.case("a ServerHello built from the server's extensions")
+    let ks = ext_ok(tlsmsg.server_key_share_extension(share))
+    let sv = ext_ok(tlsmsg.supported_versions_extension(TlsServerRole))
+    match tlsmsg.lift_server_hello(bytes.zeros(32), hx("aa"), TlsAes128GcmSha256, [ks, sv])
+        Err(e) => test.fail(e.message())
+        Ok(sh) =>
+            test.assert(sh.key_share != None)
+            match tlsmsg.write_server_hello(sh)
+                Ok(wire) => test.assert_eq_str(hexr(tlsmsg.write_server_hello(sh_of(body_of(wire)))), bytes.to_hex(wire))
+                Err(e) => test.fail(e.message())
+    test.case("a HelloRetryRequest names the group to retry with")
+    let rk = tlsmsg.retry_key_share_extension(TlsSecp256r1Group)
+    match tlsmsg.lift_server_hello(tlsmsg.hello_retry_random(), bytes.zeros(0), TlsAes128GcmSha256, [sv, rk])
+        Err(e) => test.fail(e.message())
+        Ok(sh) =>
+            test.assert(tlsmsg.is_hello_retry_request(sh))
+            test.assert(sh.retry_group != None)
+    match tlsmsg.lift_server_hello(bytes.zeros(32), bytes.zeros(0), TlsAes128GcmSha256, [rk])
+        Err(e) => test.assert_eq_str(e.message(), "tls message: ends early, at offset 2")
+        Ok(_) => test.fail("a retry share in a plain ServerHello")
+
+    test.case("the writers refuse what does not fit")
+    match tlsmsg.write_client_hello(TlsClientHello { random: bytes.zeros(5), legacy_session_id: bytes.zeros(0), suites: tlssuite.default_suites(),
+            server_name: "", groups: [], schemes: [], key_shares: [], alpn: [], extensions: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: random length has the value 5, which is not allowed")
+        Ok(_) => test.fail("short random")
+    match tlsmsg.write_client_hello(TlsClientHello { random: bytes.zeros(32), legacy_session_id: bytes.zeros(33), suites: tlssuite.default_suites(),
+            server_name: "", groups: [], schemes: [], key_shares: [], alpn: [], extensions: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: legacy_session_id length has the value 33, which is not allowed")
+        Ok(_) => test.fail("long session id")
+    match tlsmsg.write_client_hello(TlsClientHello { random: bytes.zeros(32), legacy_session_id: bytes.zeros(0), suites: [],
+            server_name: "", groups: [], schemes: [], key_shares: [], alpn: [], extensions: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: cipher_suites count has the value 0, which is not allowed")
+        Ok(_) => test.fail("no suites")
+    match tlsmsg.write_server_hello(TlsServerHello { random: bytes.zeros(5), legacy_session_id_echo: bytes.zeros(0), suite: TlsAes128GcmSha256,
+            key_share: None, retry_group: None, selected_psk: None, extensions: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: random length has the value 5, which is not allowed")
+        Ok(_) => test.fail("short random")
+    match tlsmsg.write_server_hello(TlsServerHello { random: bytes.zeros(32), legacy_session_id_echo: bytes.zeros(33), suite: TlsAes128GcmSha256,
+            key_share: None, retry_group: None, selected_psk: None, extensions: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: legacy_session_id_echo length has the value 33, which is not allowed")
+        Ok(_) => test.fail("long echo")
+    match tlsmsg.write_certificate_verify(TlsCertVerifyMsg { scheme: TlsEcdsaP256Sha256, signature: bytes.zeros(65536) })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 65536 bytes is over the 65535-byte limit")
+        Ok(_) => test.fail("long signature")
+    match tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(256), entries: [] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 256 bytes is over the 255-byte limit")
+        Ok(_) => test.fail("long context")
+    match tlsmsg.write_certificate(TlsCertificateMsg { request_context: bytes.zeros(0), entries: [TlsCertEntry { cert: bytes.zeros(16777216), extensions: [] }] })
+        Err(e) => test.assert_eq_str(e.message(), "tls message: 16777216 bytes is over the 16777215-byte limit")
+        Ok(_) => test.fail("huge certificate")
+    match tlsmsg.server_name_extension("")
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("empty host")
+    match tlsmsg.alpn_extension(["h2", ""])
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("empty protocol")
+
+@test
+fn test_helpers() [io]
+    test.case("ALPN: the server's order wins")
+    test.assert_eq_str(tlsmsg.alpn_pick(["http/1.1", "h2"], ["h2", "http/1.1"]) ?? "none", "h2")
+    test.assert_eq_str(tlsmsg.alpn_pick(["http/1.1"], ["h2", "http/1.1"]) ?? "none", "http/1.1")
+    test.assert_eq_str(tlsmsg.alpn_pick(["spdy"], ["h2"]) ?? "none", "none")
+    test.assert_eq_str(tlsmsg.alpn_pick([], ["h2"]) ?? "none", "none")
+
+    test.case("the CertificateVerify content: 64 spaces, the label, a zero byte, the hash")
+    let th = hx("aabbcc")
+    let spaces = "20202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020"
+    test.assert_eq_str(bytes.to_hex(tlsmsg.verify_context(TlsServerRole, th)),
+        spaces + bytes.to_hex(bytes.from_str("TLS 1.3, server CertificateVerify")) + "00" + "aabbcc")
+    test.assert_eq_str(bytes.to_hex(tlsmsg.verify_context(TlsClientRole, th)),
+        spaces + bytes.to_hex(bytes.from_str("TLS 1.3, client CertificateVerify")) + "00" + "aabbcc")
+
+    test.case("the words of every refusal")
+    test.assert_eq_str(TlsMsgUnexpected(TlsFinishedKind).message(), "tls message: type 20 where another was required")
+    test.assert_eq_str(TlsMsgExtensionMissing(TlsKeyShareExt).message(), "tls message: extension 51 is missing")
+    test.assert_eq_str(TlsMsgUnsupportedVersion(0x0302).message(), "tls message: version 770 is not TLS 1.3")
