@@ -1,0 +1,259 @@
+// tlssuite_tests.nv — the cipher suites, the per-record nonce, the
+// additional data and the AEAD seal and open.
+//
+// The RFC 8448 records are section 3 of that RFC.  The other sealed
+// values were made with Python's `cryptography` package
+// (AESGCM, ChaCha20Poly1305), an implementation independent of this one.
+
+use std.test
+use std.bytes
+use std.list
+use tlssuite
+use tlsrec
+
+fn hx(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn sealed(s: TlsCipherSuite, key: Bytes, iv: Bytes, seq: Int, aad: Bytes, plain: Bytes) -> Str
+    var c = bytes.cursor_be(bytes.zeros(bytes.len(plain) + 16))
+    match tlssuite.seal_into(s, key, iv, seq, aad, plain, var c)
+        Ok(_) => bytes.to_hex(c.finish())
+        Err(e) => e.message()
+
+fn opened(s: TlsCipherSuite, key: Bytes, iv: Bytes, seq: Int, aad: Bytes, ct: Bytes) -> Str
+    var c = bytes.cursor_be(bytes.zeros(bytes.len(ct)))
+    match tlssuite.open_into(s, key, iv, seq, aad, ct, var c)
+        Ok(n) => bytes.to_hex(bytes.slice(c.finish(), 0, n))
+        Err(e) => e.message()
+
+@test
+fn test_rfc8448_records() [io]
+    test.case("RFC 8448 3: the server's encrypted handshake record opens")
+    let rec = hx("17030302a2d1ff334a56f5bff6594a07cc87b580233f500f45e489e7f33af35edf7869fcf40aa40aa2b8ea73f848a7ca07612ef9f945cb960b4068905123ea78b111b429ba9191cd05d2a389280f526134aadc7fc78c4b729df828b5ecf7b13bd9aefb0e57f271585b8ea9bb355c7c79020716cfb9b1183ef3ab20e37d57a6b9d7477609aee6e122a4cf51427325250c7d0e509289444c9b3a648f1d71035d2ed65b0e3cdd0cbae8bf2d0b227812cbb360987255cc744110c453baa4fcd610928d809810e4b7ed1a8fd991f06aa6248204797e36a6a73b70a2559c09ead686945ba246ab66e5edd8044b4c6de3fcf2a89441ac66272fd8fb330ef8190579b3684596c960bd596eea520a56a8d650f563aad27409960dca63d3e688611ea5e22f4415cf9538d51a200c27034272968a264ed6540c84838d89f72c24461aad6d26f59ecaba9acbbb317b66d902f4f292a36ac1b639c637ce343117b659622245317b49eeda0c6258f100d7d961ffb138647e92ea330faeea6dfa31c7a84dc3bd7e1b7a6c7178af36879018e3f252107f243d243dc7339d5684c8b0378bf30244da8c87c843f5e56eb4c5e8280a2b48052cf93b16499a66db7cca71e4599426f7d461e66f99882bd89fc50800becca62d6c74116dbd2972fda1fa80f85df881edbe5a37668936b335583b599186dc5c6918a396fa48a181d6b6fa4f9d62d513afbb992f2b992f67f8afe67f76913fa388cb5630c8ca01e0c65d11c66a1e2ac4c85977b7c7a6999bbf10dc35ae69f5515614636c0b9b68c19ed2e31c0b3b66763038ebba42f3b38edc0399f3a9f23faa63978c317fc9fa66a73f60f0504de93b5b845e275592c12335ee340bbc4fddd502784016e4b3be7ef04dda49f4b440a30cb5d2af939828fd4ae3794e44f94df5a631ede42c1719bfdabf0253fe5175be898e750edc53370d2b")
+    let aad = tlssuite.record_aad(23, 674)
+    test.assert_eq_str(bytes.to_hex(aad), "17030302a2")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("3fce516009c21727d0f2e4e86ee403bc"), hx("5d313eb2671276ee13000b30"), 0, aad, bytes.slice(rec, 5, 679)),
+        "080000240022000a00140012001d00170018001901000101010201030104001c00024001000000000b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de100000f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718" + "16")
+
+    test.case("and the same plaintext seals to the same record")
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("3fce516009c21727d0f2e4e86ee403bc"), hx("5d313eb2671276ee13000b30"), 0, aad, hx("080000240022000a00140012001d00170018001901000101010201030104001c00024001000000000b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de100000f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718" + "16")),
+        bytes.to_hex(bytes.slice(rec, 5, 679)))
+
+    test.case("RFC 8448 3: the client's application data, sequence 0")
+    let app = hx("1703030043a23f7054b62c94d0affafe8228ba55cbefacea42f914aa66bcab3f2b9819a8a5b46b395bd54a9a20441e2b62974e1f5a6292a2977014bd1e3deae63aeebb21694915e4")
+    let aad2 = tlssuite.record_aad(23, 67)
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("17422dda596ed5d9acd890e3c63f5051"), hx("5b78923dee08579033e523d9"), 0, aad2, hx("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031" + "17")),
+        bytes.to_hex(bytes.slice(app, 5, 72)))
+
+    test.case("RFC 8448 3: the client's alert is sequence 1, so the nonce differs")
+    let alert = hx("1703030013c9872760655666b74d7ff1153efd6db6d0b0e3")
+    let aad3 = tlssuite.record_aad(23, 19)
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("17422dda596ed5d9acd890e3c63f5051"), hx("5b78923dee08579033e523d9"), 1, aad3, bytes.slice(alert, 5, 24)),
+        "0100" + "15")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("17422dda596ed5d9acd890e3c63f5051"), hx("5b78923dee08579033e523d9"), 0, aad3, bytes.slice(alert, 5, 24)),
+        "tls aead: the tag does not match")
+
+    test.case("RFC 8448 3: the server's application data record, after its ticket, is sequence 1")
+    let sapp = hx("17030300432e937e11ef4ac740e538ad36005fc4a46932fc3225d05f82aa1b36e30efaf97d90e6dffc602dcb501a59a8fcc49c4bf2e5f0a21c0047c2abf332540dd032e167c2955d")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("9f02283b6c9c07efc26bb9f2ac92e356"), hx("cf782b88dd83549aadf1e984"), 1, aad2, bytes.slice(sapp, 5, 72)),
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031" + "17")
+
+// "Hello, TLS 1.3!" then a zero byte then the inner content type 23.
+fn plain() -> Bytes
+    hx("48656c6c6f2c20544c5320312e332100" + "17")
+
+fn iv12() -> Bytes
+    hx("a0a1a2a3a4a5a6a7a8a9aaab")
+
+@test
+fn test_independent_aead_vectors() [io]
+    test.case("aes128 at sequence 0")
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 0, tlssuite.record_aad(23, 33), plain()),
+        "a7d6c74b34b00a718ab2aa8b479455de024846dcef9f58a2824e8a6b0a2957946b")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 0, tlssuite.record_aad(23, 33), hx("a7d6c74b34b00a718ab2aa8b479455de024846dcef9f58a2824e8a6b0a2957946b")),
+        bytes.to_hex(plain()))
+    test.case("aes128 at sequence 1")
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 1, tlssuite.record_aad(23, 33), plain()),
+        "98af49c64575407e779a149adbbc6d5f9ba7c2637904050a22517724115cd48f21")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 1, tlssuite.record_aad(23, 33), hx("98af49c64575407e779a149adbbc6d5f9ba7c2637904050a22517724115cd48f21")),
+        bytes.to_hex(plain()))
+    test.case("aes128 at sequence 258")
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 258, tlssuite.record_aad(23, 33), plain()),
+        "3b8766e091cafe1e79a234ae1a70ad0a48e1e98228cb1824206bc0cec8ffff3f73")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 258, tlssuite.record_aad(23, 33), hx("3b8766e091cafe1e79a234ae1a70ad0a48e1e98228cb1824206bc0cec8ffff3f73")),
+        bytes.to_hex(plain()))
+    test.case("aes128 at sequence 66051")
+    test.assert_eq_str(sealed(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 66051, tlssuite.record_aad(23, 33), plain()),
+        "d72ceff0a8315eee455ab91093eb485170700306ecffa8f89d417df30363228e22")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 66051, tlssuite.record_aad(23, 33), hx("d72ceff0a8315eee455ab91093eb485170700306ecffa8f89d417df30363228e22")),
+        bytes.to_hex(plain()))
+    test.case("aes256 at sequence 0")
+    test.assert_eq_str(sealed(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 0, tlssuite.record_aad(23, 33), plain()),
+        "33e11f6582518f8158d50a61042ccd400c2b887994da37193612343c8176a201ef")
+    test.assert_eq_str(opened(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 0, tlssuite.record_aad(23, 33), hx("33e11f6582518f8158d50a61042ccd400c2b887994da37193612343c8176a201ef")),
+        bytes.to_hex(plain()))
+    test.case("aes256 at sequence 1")
+    test.assert_eq_str(sealed(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 1, tlssuite.record_aad(23, 33), plain()),
+        "676b1b19c2ef84a221121a12edf3f1b42185c1defaa113cdec74fa87af92c2daef")
+    test.assert_eq_str(opened(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 1, tlssuite.record_aad(23, 33), hx("676b1b19c2ef84a221121a12edf3f1b42185c1defaa113cdec74fa87af92c2daef")),
+        bytes.to_hex(plain()))
+    test.case("aes256 at sequence 258")
+    test.assert_eq_str(sealed(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 258, tlssuite.record_aad(23, 33), plain()),
+        "4155d46cd3a74d39f8cf88aa41f8bc9b03a6761edc54af0022b19f00165d10c4dd")
+    test.assert_eq_str(opened(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 258, tlssuite.record_aad(23, 33), hx("4155d46cd3a74d39f8cf88aa41f8bc9b03a6761edc54af0022b19f00165d10c4dd")),
+        bytes.to_hex(plain()))
+    test.case("aes256 at sequence 66051")
+    test.assert_eq_str(sealed(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 66051, tlssuite.record_aad(23, 33), plain()),
+        "85bc5b7fd3939d8350cef8cd7759748cbd1d55f5b1f2429e82ff14018f7f9f0e76")
+    test.assert_eq_str(opened(TlsAes256GcmSha384, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 66051, tlssuite.record_aad(23, 33), hx("85bc5b7fd3939d8350cef8cd7759748cbd1d55f5b1f2429e82ff14018f7f9f0e76")),
+        bytes.to_hex(plain()))
+    test.case("chacha at sequence 0")
+    test.assert_eq_str(sealed(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 0, tlssuite.record_aad(23, 33), plain()),
+        "061816b96d3534118878d2a05d4becd634c958b19798b0ce32d45b12f0a0912281")
+    test.assert_eq_str(opened(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 0, tlssuite.record_aad(23, 33), hx("061816b96d3534118878d2a05d4becd634c958b19798b0ce32d45b12f0a0912281")),
+        bytes.to_hex(plain()))
+    test.case("chacha at sequence 1")
+    test.assert_eq_str(sealed(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 1, tlssuite.record_aad(23, 33), plain()),
+        "1bbe25f1fba24296654dda6c116e1cd85e46d6e78a01374e1e86e43179347fa7d7")
+    test.assert_eq_str(opened(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 1, tlssuite.record_aad(23, 33), hx("1bbe25f1fba24296654dda6c116e1cd85e46d6e78a01374e1e86e43179347fa7d7")),
+        bytes.to_hex(plain()))
+    test.case("chacha at sequence 258")
+    test.assert_eq_str(sealed(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 258, tlssuite.record_aad(23, 33), plain()),
+        "3b4664e50c53fc5197ffb51a281490e55bede2bdfc808701be232fd25c83daf9b9")
+    test.assert_eq_str(opened(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 258, tlssuite.record_aad(23, 33), hx("3b4664e50c53fc5197ffb51a281490e55bede2bdfc808701be232fd25c83daf9b9")),
+        bytes.to_hex(plain()))
+    test.case("chacha at sequence 4328719365")
+    test.assert_eq_str(sealed(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 4328719365, tlssuite.record_aad(23, 33), plain()),
+        "134f35af9c1f24372aca111b2dd9527aa798268d60f5c00a67146a3b3f53421963")
+    test.assert_eq_str(opened(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 4328719365, tlssuite.record_aad(23, 33), hx("134f35af9c1f24372aca111b2dd9527aa798268d60f5c00a67146a3b3f53421963")),
+        bytes.to_hex(plain()))
+
+@test
+fn test_record_nonce() [io]
+    test.case("the sequence number is xored into the low bytes, big-endian")
+    let iv = hx("000000000000000000000000")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_nonce(iv, 0, bytes.zeros(12))), "000000000000000000000000")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_nonce(iv, 1, bytes.zeros(12))), "000000000000000000000001")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_nonce(iv, 0x0102030405060708, bytes.zeros(12))), "000000000102030405060708")
+
+    test.case("the first four bytes of the iv pass through untouched")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_nonce(iv12(), 0xff, bytes.zeros(12))), "a0a1a2a3a4a5a6a7a8a9aa54")
+
+    test.case("an iv shorter than the sequence number uses what fits")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_nonce(hx("00000000"), 0x01020304, bytes.zeros(4))), "01020304")
+
+@test
+fn test_aad() [io]
+    test.case("the additional data is the five header bytes")
+    test.assert_eq_str(bytes.to_hex(tlssuite.record_aad(23, 0x0123)), "1703030123")
+    test.assert_eq(bytes.len(tlssuite.record_aad(23, 100)), tlsrec.TLS_RECORD_HEADER_BYTES)
+
+@test
+fn test_suite_table() [io]
+    test.case("code points and names")
+    test.assert_eq(tlssuite.suite_code(TlsAes128GcmSha256), 0x1301)
+    test.assert_eq(tlssuite.suite_code(TlsAes256GcmSha384), 0x1302)
+    test.assert_eq(tlssuite.suite_code(TlsChaCha20Poly1305Sha256), 0x1303)
+    test.assert_eq(tlssuite.suite_code(TlsAes128CcmSha256), 0x1304)
+    test.assert_eq(tlssuite.suite_code(TlsUnknownSuite(0xc02b)), 0xc02b)
+    test.assert_eq_str(tlssuite.suite_name(tlssuite.suite_of_code(0x1301)), "TLS_AES_128_GCM_SHA256")
+    test.assert_eq_str(tlssuite.suite_name(tlssuite.suite_of_code(0x1302)), "TLS_AES_256_GCM_SHA384")
+    test.assert_eq_str(tlssuite.suite_name(tlssuite.suite_of_code(0x1303)), "TLS_CHACHA20_POLY1305_SHA256")
+    test.assert_eq_str(tlssuite.suite_name(tlssuite.suite_of_code(0x1304)), "TLS_AES_128_CCM_SHA256")
+    test.assert_eq_str(tlssuite.suite_name(tlssuite.suite_of_code(0xc02b)), "TLS_UNKNOWN_49195")
+
+    test.case("key, iv and tag sizes")
+    test.assert_eq(tlssuite.suite_key_bytes(TlsAes128GcmSha256), 16)
+    test.assert_eq(tlssuite.suite_key_bytes(TlsAes256GcmSha384), 32)
+    test.assert_eq(tlssuite.suite_key_bytes(TlsChaCha20Poly1305Sha256), 32)
+    test.assert_eq(tlssuite.suite_key_bytes(TlsAes128CcmSha256), 16)
+    test.assert_eq(tlssuite.suite_key_bytes(TlsUnknownSuite(1)), 0)
+    test.assert_eq(tlssuite.suite_iv_bytes(TlsAes128GcmSha256), 12)
+    test.assert_eq(tlssuite.suite_iv_bytes(TlsUnknownSuite(1)), 0)
+    test.assert_eq(tlssuite.suite_tag_bytes(TlsChaCha20Poly1305Sha256), 16)
+    test.assert_eq(tlssuite.suite_tag_bytes(TlsUnknownSuite(1)), 0)
+
+    test.case("the hash of each suite")
+    test.assert_eq(tlssuite.suite_hash(TlsAes128GcmSha256) ?? HkdfSha1, HkdfSha256)
+    test.assert_eq(tlssuite.suite_hash(TlsAes256GcmSha384) ?? HkdfSha1, HkdfSha384)
+    test.assert_eq(tlssuite.suite_hash(TlsChaCha20Poly1305Sha256) ?? HkdfSha1, HkdfSha256)
+    test.assert_eq(tlssuite.suite_hash(TlsAes128CcmSha256) ?? HkdfSha1, HkdfSha256)
+    test.assert_eq(tlssuite.suite_hash(TlsUnknownSuite(1)) ?? HkdfSha1, HkdfSha1)
+
+    test.case("availability and the lists")
+    test.assert(tlssuite.suite_is_available(TlsAes128GcmSha256))
+    test.assert(tlssuite.suite_is_available(TlsAes256GcmSha384))
+    test.assert(tlssuite.suite_is_available(TlsChaCha20Poly1305Sha256))
+    test.assert(not tlssuite.suite_is_available(TlsAes128CcmSha256))
+    test.assert(not tlssuite.suite_is_available(TlsUnknownSuite(1)))
+    test.assert_eq(list.len(tlssuite.default_suites()), 3)
+    test.assert_eq(list.len(tlssuite.known_suites()), 4)
+
+    test.case("sequence limits")
+    test.assert_eq(tlssuite.sequence_limit(TlsAes128GcmSha256), 16777216)
+    test.assert_eq(tlssuite.sequence_limit(TlsChaCha20Poly1305Sha256), 4611686018427387904)
+    test.assert_eq(tlssuite.sequence_limit(TlsUnknownSuite(1)), 0)
+
+@test
+fn test_refusals() [io]
+    let key = hx("000102030405060708090a0b0c0d0e0f")
+    let aad = tlssuite.record_aad(23, 33)
+
+    test.case("a flipped bit in the tag is a tag mismatch, for each AEAD")
+    let good = hx("a7d6c74b34b00a718ab2aa8b479455de024846dcef9f58a2824e8a6b0a2957946b")
+    let bad = hx("a7d6c74b34b00a718ab2aa8b479455de024846dcef9f58a2824e8a6b0a2957946a")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, hx("030a11181f262d343b424950575e656c"), iv12(), 0, aad, bad), "tls aead: the tag does not match")
+    test.assert_eq_str(opened(TlsChaCha20Poly1305Sha256, hx("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc"), iv12(), 0, aad, hx("061816b96d3534118878d2a05d4becd634c958b19798b0ce32d45b12f0a0912280")), "tls aead: the tag does not match")
+
+    test.case("a ciphertext shorter than the tag")
+    test.assert_eq_str(opened(TlsAes128GcmSha256, key, iv12(), 0, aad, hx("0102")), "tls aead: 2 bytes is shorter than the 16-byte tag")
+
+    test.case("a destination that is too small")
+    var small = bytes.cursor_be(bytes.zeros(5))
+    match tlssuite.seal_into(TlsAes128GcmSha256, key, iv12(), 0, aad, plain(), var small)
+        Err(e) => test.assert_eq_str(e.message(), "tls aead: 33 bytes needed, the buffer has 5")
+        Ok(_) => test.fail("short seal")
+    var small2 = bytes.cursor_be(bytes.zeros(5))
+    match tlssuite.open_into(TlsAes128GcmSha256, key, iv12(), 0, aad, good, var small2)
+        Err(e) => test.assert_eq_str(e.message(), "tls aead: 17 bytes needed, the buffer has 5")
+        Ok(_) => test.fail("short open")
+
+    test.case("the sequence number at the limit is refused")
+    var c = bytes.cursor_be(bytes.zeros(40))
+    match tlssuite.seal_into(TlsAes128GcmSha256, key, iv12(), 16777216, aad, plain(), var c)
+        Err(e) => test.assert_eq_str(e.message(), "tls aead: the sequence number reached 16777216, the key must be updated")
+        Ok(_) => test.fail("limit")
+    var c1 = bytes.cursor_be(bytes.zeros(40))
+    match tlssuite.open_into(TlsAes128GcmSha256, key, iv12(), -1, aad, good, var c1)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("negative sequence")
+
+    test.case("a suite that cannot be performed")
+    var c2 = bytes.cursor_be(bytes.zeros(40))
+    match tlssuite.seal_into(TlsAes128CcmSha256, key, iv12(), 0, aad, plain(), var c2)
+        Err(e) => test.assert_eq_str(e.message(), "tls aead: TLS_AES_128_CCM_SHA256 cannot be performed")
+        Ok(_) => test.fail("ccm")
+    match tlssuite.open_into(TlsUnknownSuite(7), key, iv12(), 0, aad, good, var c2)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("unknown")
+
+    test.case("a key of the wrong size is reported as the suite being unusable")
+    var c3 = bytes.cursor_be(bytes.zeros(40))
+    match tlssuite.seal_into(TlsAes128GcmSha256, hx("0102"), iv12(), 0, aad, plain(), var c3)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("short key")
+    match tlssuite.open_into(TlsAes128GcmSha256, hx("0102"), iv12(), 0, aad, good, var c3)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("short key")
+    match tlssuite.seal_into(TlsChaCha20Poly1305Sha256, hx("0102"), iv12(), 0, aad, plain(), var c3)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("short chacha key")
+
+@test
+fn test_empty_iv() [io]
+    test.case("an empty iv gives an empty nonce, which GCM refuses")
+    var c = bytes.cursor_be(bytes.zeros(40))
+    match tlssuite.seal_into(TlsAes128GcmSha256, hx("000102030405060708090a0b0c0d0e0f"), bytes.zeros(0), 0,
+                             tlssuite.record_aad(23, 33), plain(), var c)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("empty nonce")

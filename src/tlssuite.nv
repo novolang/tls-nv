@@ -1,7 +1,6 @@
 // tlssuite.nv — the five cipher suites, the AEAD, and the nonce
 // construction that is not a concatenation.
 //
-// Every body here is a `todo()`; the signatures are the design.
 // Every row is `[]`.
 //
 // THE PER-RECORD NONCE IS AN XOR, NOT A COUNTER APPENDED TO AN IV.
@@ -30,16 +29,18 @@
 // implementation that carried 1.2's habit over authenticates the wrong
 // bytes and fails to open every record a correct peer sends.
 //
-// ONE OF THE FIVE SUITES CAN BE BUILT TODAY.  `suite_is_available`
-// says which, and it is not a placeholder: AES-128-GCM, AES-256-GCM and
-// AES-128-CCM need an AES block cipher, and there is none on the
-// registry — crypto-nv's plan row names AES-GCM as part of its subject
-// and the published 0.1.2 carries SHA-1, SHA-256, SHA-512, MD5 and
-// HMAC and no block cipher at all.  The README's "What is missing"
-// section names the row.  The suites are declared here anyway, because
-// a ClientHello has to be able to OFFER what a server will choose and
-// a ServerHello has to be able to name what a server chose; what is
-// missing is the sealing, not the vocabulary.
+// THREE OF THE FOUR NAMED SUITES CAN BE PERFORMED.  `suite_is_available`
+// says which: AES-128-GCM and AES-256-GCM run over crypto-nv's AES and
+// GCM, ChaCha20-Poly1305 over chacha20-nv.  `TlsAes128CcmSha256` is
+// named so a ClientHello can be parsed and a peer's choice reported,
+// and is not performed: crypto-nv has no CCM mode.
+
+use std.bytes
+use hkdf
+use aes
+use gcm
+use cc20aead
+use tlsrec
 
 // The AEAD and hash pair a connection runs on.
 //
@@ -48,14 +49,14 @@
 // a caller asks before it offers one.
 pub enum TlsCipherSuite
     // 0x1301.  The suite RFC 8446 § 9.1 says every implementation MUST
-    // offer, and the one this package cannot perform yet.
+    // offer.
     TlsAes128GcmSha256
     // 0x1302.
     TlsAes256GcmSha384
-    // 0x1303.  The one suite on this grid with a published primitive
-    // under it.
+    // 0x1303.
     TlsChaCha20Poly1305Sha256
-    // 0x1304.  Constrained-device AES with a 16-byte tag.
+    // 0x1304.  Constrained-device AES with a 16-byte tag.  Named, not
+    // performed: there is no CCM in crypto-nv.
     TlsAes128CcmSha256
     // A code point this package does not know, kept as the number so a
     // ClientHello round-trips and the refusal happens where the context
@@ -90,16 +91,31 @@ pub enum TlsAeadFault
 //     tlssuite.suite_code(TlsChaCha20Poly1305Sha256)
 // ```
 pub fn suite_code(s: TlsCipherSuite) -> Int []
-    todo("tls-nv.tlssuite.suite_code")
+    match s
+        TlsAes128GcmSha256 => 0x1301
+        TlsAes256GcmSha384 => 0x1302
+        TlsChaCha20Poly1305Sha256 => 0x1303
+        TlsAes128CcmSha256 => 0x1304
+        TlsUnknownSuite(code) => code
 
 // The suite a code point names, or `TlsUnknownSuite` carrying the
 // number.
 pub fn suite_of_code(code: Int) -> TlsCipherSuite []
-    todo("tls-nv.tlssuite.suite_of_code")
+    match code
+        0x1301 => TlsAes128GcmSha256
+        0x1302 => TlsAes256GcmSha384
+        0x1303 => TlsChaCha20Poly1305Sha256
+        0x1304 => TlsAes128CcmSha256
+        _ => TlsUnknownSuite(code)
 
 // The suite's short name, as RFC 8446 spells it — `TLS_AES_128_GCM_SHA256`.
 pub fn suite_name(s: TlsCipherSuite) -> Str []
-    todo("tls-nv.tlssuite.suite_name")
+    match s
+        TlsAes128GcmSha256 => "TLS_AES_128_GCM_SHA256"
+        TlsAes256GcmSha384 => "TLS_AES_256_GCM_SHA384"
+        TlsChaCha20Poly1305Sha256 => "TLS_CHACHA20_POLY1305_SHA256"
+        TlsAes128CcmSha256 => "TLS_AES_128_CCM_SHA256"
+        TlsUnknownSuite(code) => "TLS_UNKNOWN_${code}"
 
 // The hash the suite's key schedule and transcript run on.
 //
@@ -107,50 +123,62 @@ pub fn suite_name(s: TlsCipherSuite) -> Str []
 // because every use of it is an argument to hkdf-nv and a second
 // vocabulary for the same hashes would only need converting.
 //
-// `None` FOR THE SHA-384 SUITES, and that is a missing primitive
-// rather than a design choice: hkdf-nv carries SHA-256, SHA-512 and
-// SHA-1, and crypto-nv under it carries the same three plus MD5.
-// There is no SHA-384 on this grid, so `TlsAes256GcmSha384` has no hash
-// to run a key schedule on and `TlsEcdsaP384Sha384` has nothing to
-// digest with.  The README names the row.
+// `None` for a suite code this package does not know.
 pub fn suite_hash(s: TlsCipherSuite) -> ?HkdfHash []
-    todo("tls-nv.tlssuite.suite_hash")
+    match s
+        TlsAes128GcmSha256 => Some(HkdfSha256)
+        TlsAes256GcmSha384 => Some(HkdfSha384)
+        TlsChaCha20Poly1305Sha256 => Some(HkdfSha256)
+        TlsAes128CcmSha256 => Some(HkdfSha256)
+        TlsUnknownSuite(_) => None
 
 // The AEAD key length in bytes.
 pub fn suite_key_bytes(s: TlsCipherSuite) -> Int []
-    todo("tls-nv.tlssuite.suite_key_bytes")
+    match s
+        TlsAes128GcmSha256 => 16
+        TlsAes256GcmSha384 => 32
+        TlsChaCha20Poly1305Sha256 => 32
+        TlsAes128CcmSha256 => 16
+        TlsUnknownSuite(_) => 0
 
 // The static IV length in bytes — 12 for every suite here, and the
 // width `record_nonce` XORs the sequence number into.
 pub fn suite_iv_bytes(s: TlsCipherSuite) -> Int []
-    todo("tls-nv.tlssuite.suite_iv_bytes")
+    match s
+        TlsUnknownSuite(_) => 0
+        _ => 12
 
 // The AEAD tag length in bytes.
 pub fn suite_tag_bytes(s: TlsCipherSuite) -> Int []
-    todo("tls-nv.tlssuite.suite_tag_bytes")
+    match s
+        TlsUnknownSuite(_) => 0
+        _ => 16
 
-// Whether this package can actually seal and open with the suite
-// today.
+// Whether this package can actually seal and open with the suite.
 //
-// `true` for `TlsChaCha20Poly1305Sha256` and false for the three AES
-// suites, because the grid has no AES block cipher.  A client that
-// offered a suite it cannot perform and had it chosen would fail the
-// handshake after the server committed, which is a worse failure than
-// not offering it, so `default_suites` answers only what is available
-// and a caller that wants the full list asks for it by name.
+// True for the two AES-GCM suites and ChaCha20-Poly1305; false for
+// AES-CCM, which is named and not performed, and for an unknown code.
+// `default_suites` answers only what is available: offering a suite
+// that cannot be performed and having it chosen would fail the
+// handshake after the server committed.
 pub fn suite_is_available(s: TlsCipherSuite) -> Bool []
-    todo("tls-nv.tlssuite.suite_is_available")
+    match s
+        TlsAes128GcmSha256 => true
+        TlsAes256GcmSha384 => true
+        TlsChaCha20Poly1305Sha256 => true
+        TlsAes128CcmSha256 => false
+        TlsUnknownSuite(_) => false
 
 // The suites a ClientHello offers when the caller says nothing:
 // everything `suite_is_available` answers true for, in preference
 // order.
 pub fn default_suites() -> [TlsCipherSuite] []
-    todo("tls-nv.tlssuite.default_suites")
+    [TlsAes128GcmSha256, TlsAes256GcmSha384, TlsChaCha20Poly1305Sha256]
 
 // Every suite this package can NAME, available or not, for a caller
 // building a ServerHello parser or reporting what a peer offered.
 pub fn known_suites() -> [TlsCipherSuite] []
-    todo("tls-nv.tlssuite.known_suites")
+    [TlsAes128GcmSha256, TlsAes256GcmSha384, TlsChaCha20Poly1305Sha256, TlsAes128CcmSha256]
 
 // The per-record nonce: the sequence number written big-endian,
 // left-padded to the IV's length, XORed with the static IV.
@@ -158,8 +186,17 @@ pub fn known_suites() -> [TlsCipherSuite] []
 // Not a concatenation.  RFC 8446 § 5.3, and the one construction in
 // this package whose test vectors come from RFC 8448's recorded traces
 // rather than from reasoning.
-pub fn record_nonce(iv: Bytes, sequence: Int, out: Bytes) -> Bytes []
-    todo("tls-nv.tlssuite.record_nonce")
+//
+// `out` is written and answered; it must be at least as long as `iv`.
+pub fn record_nonce(iv: Bytes, sequence: Int, var out: Bytes) -> Bytes []
+    let n = bytes.len(iv)
+    bytes.copy_into(out, 0, iv, 0, n)
+    for i in 0..8
+        if i < n
+            let at = n - 1 - i
+            let sb = (sequence >>> (8 * i)) & 255
+            bytes.set_u8(out, at, (bytes.byte_at(iv, at) ?? 0) ^ sb)
+    out
 
 // The additional authenticated data for a record: its five header
 // bytes, and nothing else.
@@ -167,7 +204,13 @@ pub fn record_nonce(iv: Bytes, sequence: Int, out: Bytes) -> Bytes []
 // TLS 1.2 authenticated the sequence number here; 1.3 does not, because
 // the nonce carries it.  A port that kept 1.2's habit opens nothing.
 pub fn record_aad(kind_code: Int, ciphertext_len: Int) -> Bytes []
-    todo("tls-nv.tlssuite.record_aad")
+    var aad = bytes.zeros(tlsrec.TLS_RECORD_HEADER_BYTES)
+    bytes.set_u8(aad, 0, kind_code)
+    bytes.set_u8(aad, 1, tlsrec.TLS_LEGACY_RECORD_VERSION / 256)
+    bytes.set_u8(aad, 2, tlsrec.TLS_LEGACY_RECORD_VERSION % 256)
+    bytes.set_u8(aad, 3, ciphertext_len / 256)
+    bytes.set_u8(aad, 4, ciphertext_len % 256)
+    aad
 
 // Seal one record's inner plaintext into a caller's buffer, answering
 // the number of bytes written — ciphertext and tag together.
@@ -175,8 +218,30 @@ pub fn record_aad(kind_code: Int, ciphertext_len: Int) -> Bytes []
 // The plaintext argument is what `tlsrec.pad_into` produced: body,
 // inner content type, padding.
 pub fn seal_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: Bytes,
-                 plaintext: Bytes, mut dst: Cursor) -> Result<Int, TlsAeadFault> []
-    todo("tls-nv.tlssuite.seal_into")
+                 plaintext: Bytes, var dst: Cursor) -> Result<Int, TlsAeadFault> []
+    let need = bytes.len(plaintext) + suite_tag_bytes(s)
+    if not suite_is_available(s)
+        Err(TlsAeadSuiteUnavailable(s))
+    elif sequence < 0 or sequence >= sequence_limit(s)
+        Err(TlsAeadSequenceExhausted(sequence_limit(s)))
+    elif dst.remaining() < need
+        Err(TlsAeadShortBuffer(need, dst.remaining()))
+    else
+        let nonce = record_nonce(iv, sequence, bytes.zeros(bytes.len(iv)))
+        match s
+            TlsChaCha20Poly1305Sha256 =>
+                match cc20aead.seal(key, nonce, aad, plaintext, var dst)
+                    Ok(n) => Ok(n)
+                    Err(_) => Err(TlsAeadSuiteUnavailable(s))
+            _ =>
+                match aes.expand_key(key)
+                    None => Err(TlsAeadSuiteUnavailable(s))
+                    Some(k) =>
+                        match gcm.seal(k, nonce, aad, plaintext)
+                            None => Err(TlsAeadSuiteUnavailable(s))
+                            Some(sealed) =>
+                                dst.put_bytes(sealed)
+                                Ok(need)
 
 // Open one record into a caller's buffer, answering the plaintext
 // length.
@@ -186,8 +251,33 @@ pub fn seal_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: B
 // closed connection, because a receiver that retried or reported detail
 // is a receiver a peer can question.
 pub fn open_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: Bytes,
-                 ciphertext: Bytes, mut dst: Cursor) -> Result<Int, TlsAeadFault> []
-    todo("tls-nv.tlssuite.open_into")
+                 ciphertext: Bytes, var dst: Cursor) -> Result<Int, TlsAeadFault> []
+    let tag = suite_tag_bytes(s)
+    let need = bytes.len(ciphertext) - tag
+    if not suite_is_available(s)
+        Err(TlsAeadSuiteUnavailable(s))
+    elif sequence < 0 or sequence >= sequence_limit(s)
+        Err(TlsAeadSequenceExhausted(sequence_limit(s)))
+    elif need < 0
+        Err(TlsAeadTruncated(bytes.len(ciphertext), tag))
+    elif dst.remaining() < need
+        Err(TlsAeadShortBuffer(need, dst.remaining()))
+    else
+        let nonce = record_nonce(iv, sequence, bytes.zeros(bytes.len(iv)))
+        match s
+            TlsChaCha20Poly1305Sha256 =>
+                match cc20aead.open(key, nonce, aad, ciphertext, var dst)
+                    Ok(n) => Ok(n)
+                    Err(_) => Err(TlsAeadTagMismatch)
+            _ =>
+                match aes.expand_key(key)
+                    None => Err(TlsAeadSuiteUnavailable(s))
+                    Some(k) =>
+                        match gcm.open(k, nonce, aad, ciphertext)
+                            None => Err(TlsAeadTagMismatch)
+                            Some(plain) =>
+                                dst.put_bytes(plain)
+                                Ok(need)
 
 // How many records may be sent under one key before a key update is
 // required.
@@ -198,7 +288,12 @@ pub fn open_into(s: TlsCipherSuite, key: Bytes, iv: Bytes, sequence: Int, aad: B
 // repeated nonce under a polynomial MAC hands over the authentication
 // key.
 pub fn sequence_limit(s: TlsCipherSuite) -> Int []
-    todo("tls-nv.tlssuite.sequence_limit")
+    match s
+        TlsChaCha20Poly1305Sha256 => 4611686018427387904
+        TlsUnknownSuite(_) => 0
+        // RFC 8446 section 5.5: AES-GCM confidentiality is bounded at
+        // about 2^24.5 records under one key; 2^24 stays inside it.
+        _ => 16777216
 
 // What went wrong with an AEAD operation, in one line.
 //
@@ -214,4 +309,13 @@ pub fn sequence_limit(s: TlsCipherSuite) -> Int []
 // ```
 impl Error for TlsAeadFault
     fn message(self) -> Str
-        todo("tls-nv.tlssuite.TlsAeadFault.message")
+        match self
+            TlsAeadTagMismatch => "tls aead: the tag does not match"
+            TlsAeadShortBuffer(need, have) =>
+                "tls aead: ${need} bytes needed, the buffer has ${have}"
+            TlsAeadSequenceExhausted(limit) =>
+                "tls aead: the sequence number reached ${limit}, the key must be updated"
+            TlsAeadSuiteUnavailable(suite) =>
+                "tls aead: ${suite_name(suite)} cannot be performed"
+            TlsAeadTruncated(length, tag_len) =>
+                "tls aead: ${length} bytes is shorter than the ${tag_len}-byte tag"
