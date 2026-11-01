@@ -2,7 +2,6 @@
 // labelled expansion, and the ladder of secrets both peers have to
 // climb identically or fail a Finished with no way to say why.
 //
-// Every body here is a `todo()`; the signatures are the design.
 // Every row is `[]`, and every input that would need a clock or a
 // random number is an argument.
 //
@@ -45,9 +44,12 @@
 // new pair — and an implementation that kept counting produces nonces
 // its peer will not reproduce.
 
+use std.bytes
 use tlssuite
 use tlsmsg
 use hkdf
+use hashing
+use digest
 
 // Every label prefix RFC 8446 puts in front of a derivation.
 pub const TLS_LABEL_PREFIX = "tls13 "
@@ -62,6 +64,11 @@ pub const TLS_MESSAGE_HASH_TYPE = 254
 // Opaque: a caller that reached inside has coupled itself to whether
 // the hash is kept incrementally or as a buffer, and the answer will
 // change.
+//
+// `state` is the concatenation of every message so far, so the hash can
+// be taken at any point without consuming the transcript, and the
+// HelloRetryRequest rewrite has ClientHello1 to hash.  A handshake is a
+// few kilobytes, a certificate chain being most of it.
 pub struct TlsTranscript
     hash: HkdfHash
     state: Bytes
@@ -77,8 +84,16 @@ pub struct TlsSecrets
     early: Bytes
     handshake: Bytes
     master: Bytes
+    // The two handshake traffic secrets, set by `advance_to_handshake`.
+    client_handshake: Bytes
+    server_handshake: Bytes
+    // The two application traffic secrets and the exporter master
+    // secret, set by `advance_to_application`.
     client_traffic: Bytes
     server_traffic: Bytes
+    exporter_master: Bytes
+    // 0 nothing derived, 1 early secret, 2 handshake secret, 3
+    // handshake traffic secrets, 4 master and application secrets.
     stage: Int
 
 // The key and IV a direction seals with, and the sequence number that
@@ -106,10 +121,16 @@ pub enum TlsKeyFault
     // A transcript rewrite asked for on a transcript that has no
     // ClientHello in it.
     TlsKeyNoTranscriptToReplace
+    // A context longer than the one-byte length field it is written
+    // with allows.
+    TlsKeyContextTooLong(length: Int)
+    // The sequence number reached the suite's ceiling; the traffic
+    // secret must be updated.
+    TlsKeySequenceExhausted(limit: Int)
 
 // A fresh transcript for a hash.
 pub fn transcript(h: HkdfHash) -> TlsTranscript []
-    todo("tls-nv.tlskey.transcript")
+    TlsTranscript { hash: h, state: bytes.zeros(0), length: 0 }
 
 // Add one whole handshake message — header included — to the
 // transcript.
@@ -119,15 +140,15 @@ pub fn transcript(h: HkdfHash) -> TlsTranscript []
 // implementation that fed bodies computes a Finished nobody agrees
 // with.
 pub fn transcript_update(t: TlsTranscript, message: Bytes) -> TlsTranscript []
-    todo("tls-nv.tlskey.transcript_update")
+    TlsTranscript { hash: t.hash, state: t.state + message, length: t.length + 1 }
 
 // The transcript hash as it stands.
-pub fn transcript_hash(t: TlsTranscript, out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.transcript_hash")
+pub fn transcript_hash(t: TlsTranscript, var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    fill_hash(t.hash, t.state, var out)
 
 // How many messages the transcript has absorbed.
 pub fn transcript_len(t: TlsTranscript) -> Int []
-    todo("tls-nv.tlskey.transcript_len")
+    t.length
 
 // Replace everything absorbed so far with the synthetic `message_hash`
 // message RFC 8446 § 4.4.1 requires after a HelloRetryRequest.
@@ -137,12 +158,48 @@ pub fn transcript_len(t: TlsTranscript) -> Int []
 // obvious order instead gives a different value from the second message
 // on.
 pub fn transcript_replace(t: TlsTranscript) -> Result<TlsTranscript, TlsKeyFault> []
-    todo("tls-nv.tlskey.transcript_replace")
+    if t.length == 0
+        Err(TlsKeyNoTranscriptToReplace)
+    else
+        let digest_len = hkdf.hash_len(t.hash)
+        let first = hash_of(t.hash, t.state)
+        let head = bytes.u8(TLS_MESSAGE_HASH_TYPE) + bytes.u8(0) + bytes.u16_be(digest_len)
+        Ok(TlsTranscript { hash: t.hash, state: head + first, length: 1 })
 
 // The hash of an empty message sequence, which is what the two
 // `derived` steps in the ladder take as their context.
-pub fn empty_transcript_hash(h: HkdfHash, out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.empty_transcript_hash")
+pub fn empty_transcript_hash(h: HkdfHash, var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    fill_hash(h, bytes.zeros(0), var out)
+
+// The hash of `data` under `h`.
+fn hash_of(h: HkdfHash, data: Bytes) -> Bytes
+    match h
+        HkdfSha256 => hashing.sha256(data)
+        HkdfSha384 => hashing.sha384(data)
+        HkdfSha512 => hashing.sha512(data)
+        HkdfSha1 => hashing.sha1(data)
+
+// HMAC under `h`, as a new buffer.
+fn hmac_of(h: HkdfHash, key: Bytes, msg: Bytes) -> Bytes
+    let n = hkdf.hash_len(h)
+    match h
+        HkdfSha256 => hashing.hmac_sha256(key, msg, bytes.zeros(n))
+        HkdfSha384 => hashing.hmac_sha384(key, msg, bytes.zeros(n))
+        HkdfSha512 => hashing.hmac_sha512(key, msg, bytes.zeros(n))
+        HkdfSha1 => hashing.hmac_sha1(key, msg, bytes.zeros(n))
+
+// Write the hash of `data` into `out`, which must be one digest long.
+fn fill_hash(h: HkdfHash, data: Bytes, var out: Bytes) -> Result<Bytes, TlsKeyFault>
+    let n = hkdf.hash_len(h)
+    if bytes.len(out) != n
+        Err(TlsKeyShortOutput(n, bytes.len(out)))
+    else
+        bytes.copy_into(out, 0, hash_of(h, data), 0, n)
+        Ok(out)
+
+// The error of a refused expansion.
+fn refused(e: HkdfError) -> TlsKeyFault
+    TlsKeyExpandRefused(e.message())
 
 // HKDF-Expand-Label: the structured `info` RFC 8446 § 7.1 defines, and
 // the only expansion this package performs.
@@ -151,18 +208,59 @@ pub fn empty_transcript_hash(h: HkdfHash, out: Bytes) -> Result<Bytes, TlsKeyFau
 // and the "tls13 " prefix is added here, so a caller cannot half-apply
 // it.
 pub fn hkdf_expand_label(h: HkdfHash, secret: Bytes, label: Str, context: Bytes,
-                         out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.hkdf_expand_label")
+                         var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    let full = TLS_LABEL_PREFIX + label
+    if str.len(full) > 255
+        Err(TlsKeyLabelTooLong(str.len(full)))
+    elif bytes.len(context) > 255
+        Err(TlsKeyContextTooLong(bytes.len(context)))
+    elif bytes.len(out) > 65535
+        Err(TlsKeyShortOutput(65535, bytes.len(out)))
+    else
+        let info = bytes.u16_be(bytes.len(out)) + bytes.u8(str.len(full)) + bytes.from_str(full)
+                 + bytes.u8(bytes.len(context)) + context
+        match hkdf.expand(h, secret, info, var out)
+            Ok(r) => Ok(r)
+            Err(e) => Err(refused(e))
 
 // Derive-Secret: `hkdf_expand_label` with a transcript hash as the
 // context and the hash's own length as the output.
 pub fn derive_secret(h: HkdfHash, secret: Bytes, label: Str, t: TlsTranscript,
-                     out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.derive_secret")
+                     var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    let ctx = hash_of(t.hash, t.state)
+    hkdf_expand_label(h, secret, label, ctx, var out)
 
 // A ladder with nothing derived yet.
 pub fn schedule(h: HkdfHash) -> TlsSecrets []
-    todo("tls-nv.tlskey.schedule")
+    let none = bytes.zeros(0)
+    TlsSecrets { hash: h, early: none, handshake: none, master: none,
+                 client_handshake: none, server_handshake: none,
+                 client_traffic: none, server_traffic: none, exporter_master: none, stage: 0 }
+
+// The name of a ladder stage, for the out-of-order message.
+fn stage_name(stage: Int) -> Str
+    match stage
+        0 => "nothing derived"
+        1 => "early secret"
+        2 => "handshake secret"
+        3 => "handshake traffic secrets"
+        _ => "application secrets"
+
+// The refusal for a step taken when the ladder is somewhere else.
+fn out_of_order(wanted: Str, s: TlsSecrets) -> TlsKeyFault
+    TlsKeyOutOfOrder(wanted, stage_name(s.stage))
+
+// Derive-Secret over the empty transcript, the "derived" step of the
+// ladder.
+fn derived(h: HkdfHash, secret: Bytes) -> Result<Bytes, TlsKeyFault>
+    derive_secret(h, secret, "derived", transcript(h), bytes.zeros(hkdf.hash_len(h)))
+
+// HKDF-Extract with `salt` and `ikm`, as a new buffer.
+fn extract(h: HkdfHash, salt: Bytes, ikm: Bytes) -> Result<Bytes, TlsKeyFault>
+    match hkdf.extract(h, salt, ikm, bytes.zeros(hkdf.hash_len(h)))
+        Ok(r) => Ok(r)
+        // cov: skip — the output buffer is exactly one hash length, the only size extract accepts, so extract cannot refuse here
+        Err(e) => Err(refused(e))
 
 // The early secret: extract with the pre-shared key, or with a string
 // of zeros when there is none.
@@ -171,11 +269,18 @@ pub fn schedule(h: HkdfHash) -> TlsSecrets []
 // the same ladder, and skipping the step gives a different master
 // secret.
 pub fn with_psk(s: TlsSecrets, psk: Bytes) -> Result<TlsSecrets, TlsKeyFault> []
-    todo("tls-nv.tlskey.with_psk")
+    if s.stage != 0
+        Err(out_of_order("early secret", s))
+    else
+        let early = extract(s.hash, bytes.zeros(0), psk)!
+        Ok(TlsSecrets { hash: s.hash, early: early, handshake: s.handshake, master: s.master,
+                        client_handshake: s.client_handshake, server_handshake: s.server_handshake,
+                        client_traffic: s.client_traffic, server_traffic: s.server_traffic,
+                        exporter_master: s.exporter_master, stage: 1 })
 
 // The early secret with no pre-shared key.
 pub fn without_psk(s: TlsSecrets) -> Result<TlsSecrets, TlsKeyFault> []
-    todo("tls-nv.tlskey.without_psk")
+    with_psk(s, bytes.zeros(hkdf.hash_len(s.hash)))
 
 // Fold the key-exchange output in, giving the handshake secret.
 //
@@ -183,12 +288,29 @@ pub fn without_psk(s: TlsSecrets) -> Result<TlsSecrets, TlsKeyFault> []
 // or p256-nv's and belongs to whoever holds the private key, which for
 // a device with a secure element is not this package.
 pub fn with_shared_secret(s: TlsSecrets, shared: Bytes) -> Result<TlsSecrets, TlsKeyFault> []
-    todo("tls-nv.tlskey.with_shared_secret")
+    if s.stage != 1
+        Err(out_of_order("handshake secret", s))
+    else
+        let salt = derived(s.hash, s.early)!
+        let hs = extract(s.hash, salt, shared)!
+        Ok(TlsSecrets { hash: s.hash, early: s.early, handshake: hs, master: s.master,
+                        client_handshake: s.client_handshake, server_handshake: s.server_handshake,
+                        client_traffic: s.client_traffic, server_traffic: s.server_traffic,
+                        exporter_master: s.exporter_master, stage: 2 })
 
 // Derive the two handshake traffic secrets from the transcript through
 // the ServerHello.
 pub fn advance_to_handshake(s: TlsSecrets, t: TlsTranscript) -> Result<TlsSecrets, TlsKeyFault> []
-    todo("tls-nv.tlskey.advance_to_handshake")
+    if s.stage != 2
+        Err(out_of_order("handshake traffic secrets", s))
+    else
+        let n = hkdf.hash_len(s.hash)
+        let c = derive_secret(s.hash, s.handshake, "c hs traffic", t, bytes.zeros(n))!
+        let v = derive_secret(s.hash, s.handshake, "s hs traffic", t, bytes.zeros(n))!
+        Ok(TlsSecrets { hash: s.hash, early: s.early, handshake: s.handshake, master: s.master,
+                        client_handshake: c, server_handshake: v,
+                        client_traffic: s.client_traffic, server_traffic: s.server_traffic,
+                        exporter_master: s.exporter_master, stage: 3 })
 
 // Derive the master secret and the two application traffic secrets from
 // the transcript through the server's Finished.
@@ -199,15 +321,36 @@ pub fn advance_to_handshake(s: TlsSecrets, t: TlsTranscript) -> Result<TlsSecret
 // Finished.  A port that waited for the client's Finished derives keys
 // from a longer transcript and decrypts nothing.
 pub fn advance_to_application(s: TlsSecrets, t: TlsTranscript) -> Result<TlsSecrets, TlsKeyFault> []
-    todo("tls-nv.tlskey.advance_to_application")
+    if s.stage != 3
+        Err(out_of_order("application secrets", s))
+    else
+        let n = hkdf.hash_len(s.hash)
+        let salt = derived(s.hash, s.handshake)!
+        let master = extract(s.hash, salt, bytes.zeros(n))!
+        let c = derive_secret(s.hash, master, "c ap traffic", t, bytes.zeros(n))!
+        let v = derive_secret(s.hash, master, "s ap traffic", t, bytes.zeros(n))!
+        let x = derive_secret(s.hash, master, "exp master", t, bytes.zeros(n))!
+        Ok(TlsSecrets { hash: s.hash, early: s.early, handshake: s.handshake, master: master,
+                        client_handshake: s.client_handshake, server_handshake: s.server_handshake,
+                        client_traffic: c, server_traffic: v, exporter_master: x, stage: 4 })
 
 // The handshake traffic secret for one side.
 pub fn handshake_secret_of(s: TlsSecrets, role: TlsRole) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.handshake_secret_of")
+    if s.stage < 3
+        Err(out_of_order("handshake traffic secrets", s))
+    else
+        match role
+            TlsClientRole => Ok(bytes.clone(s.client_handshake))
+            TlsServerRole => Ok(bytes.clone(s.server_handshake))
 
 // The application traffic secret for one side.
 pub fn traffic_secret_of(s: TlsSecrets, role: TlsRole) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.traffic_secret_of")
+    if s.stage < 4
+        Err(out_of_order("application secrets", s))
+    else
+        match role
+            TlsClientRole => Ok(bytes.clone(s.client_traffic))
+            TlsServerRole => Ok(bytes.clone(s.server_traffic))
 
 // Expand a traffic secret into the key, the IV and a sequence number of
 // zero.
@@ -216,21 +359,37 @@ pub fn traffic_secret_of(s: TlsSecrets, role: TlsRole) -> Result<Bytes, TlsKeyFa
 // carried the old count would repeat a nonce on the first record.
 pub fn traffic_keys(h: HkdfHash, secret: Bytes,
                     s: TlsCipherSuite) -> Result<TlsTrafficKeys, TlsKeyFault> []
-    todo("tls-nv.tlskey.traffic_keys")
+    let key = hkdf_expand_label(h, secret, "key", bytes.zeros(0),
+                                bytes.zeros(tlssuite.suite_key_bytes(s)))!
+    let iv = hkdf_expand_label(h, secret, "iv", bytes.zeros(0),
+                               bytes.zeros(tlssuite.suite_iv_bytes(s)))!
+    Ok(TlsTrafficKeys { key: key, iv: iv, sequence: 0 })
 
 // The next sequence number, or `TlsKeyFault` at the suite's ceiling.
 pub fn next_sequence(k: TlsTrafficKeys, s: TlsCipherSuite) -> Result<TlsTrafficKeys, TlsKeyFault> []
-    todo("tls-nv.tlskey.next_sequence")
+    let next = k.sequence + 1
+    if next >= tlssuite.sequence_limit(s)
+        Err(TlsKeySequenceExhausted(tlssuite.sequence_limit(s)))
+    else
+        Ok(TlsTrafficKeys { key: k.key, iv: k.iv, sequence: next })
 
 // The key a Finished message's HMAC is taken under.
-pub fn finished_key(h: HkdfHash, traffic_secret: Bytes, out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.finished_key")
+pub fn finished_key(h: HkdfHash, traffic_secret: Bytes, var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    if bytes.len(out) != hkdf.hash_len(h)
+        Err(TlsKeyShortOutput(hkdf.hash_len(h), bytes.len(out)))
+    else
+        hkdf_expand_label(h, traffic_secret, "finished", bytes.zeros(0), var out)
 
 // The verify_data a Finished message should carry, given the transcript
 // at that point.
 pub fn finished_verify(h: HkdfHash, finished_key: Bytes, t: TlsTranscript,
-                       out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.finished_verify")
+                       var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    let n = hkdf.hash_len(h)
+    if bytes.len(out) != n
+        Err(TlsKeyShortOutput(n, bytes.len(out)))
+    else
+        bytes.copy_into(out, 0, hmac_of(h, finished_key, hash_of(t.hash, t.state)), 0, n)
+        Ok(out)
 
 // Whether a peer's Finished matches, compared in constant time.
 //
@@ -238,17 +397,20 @@ pub fn finished_verify(h: HkdfHash, finished_key: Bytes, t: TlsTranscript,
 // on one side of this comparison, and a comparison that stops at the
 // first differing byte tells them how much of it was right.
 pub fn finished_matches(expected: Bytes, received: Bytes) -> Bool []
-    todo("tls-nv.tlskey.finished_matches")
+    digest.ct_eq(expected, received)
 
 // The resumption master secret a ticket's PSK is derived from.
 pub fn resumption_secret(s: TlsSecrets, t: TlsTranscript,
-                         out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.resumption_secret")
+                         var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    if s.stage != 4
+        Err(out_of_order("resumption secret", s))
+    else
+        derive_secret(s.hash, s.master, "res master", t, var out)
 
 // The pre-shared key a ticket and its nonce name.
 pub fn ticket_psk(h: HkdfHash, resumption_secret: Bytes, nonce: Bytes,
-                  out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.ticket_psk")
+                  var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    hkdf_expand_label(h, resumption_secret, "resumption", nonce, var out)
 
 // The next traffic secret in the ratchet, for a KeyUpdate.
 //
@@ -256,17 +418,27 @@ pub fn ticket_psk(h: HkdfHash, resumption_secret: Bytes, nonce: Bytes,
 // attacker who takes the key out of a running process cannot read what
 // was sent before they arrived.
 pub fn update_traffic_secret(h: HkdfHash, secret: Bytes,
-                             out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.update_traffic_secret")
+                             var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    hkdf_expand_label(h, secret, "traffic upd", bytes.zeros(0), var out)
 
 // RFC 8446 § 7.5's exporter: a key for a protocol layered on top of
 // this connection, bound to it.
 //
 // What DTLS-SRTP and channel binding use, and the only supported way to
 // get key material out of a finished connection.
-pub fn exporter(s: TlsSecrets, t: TlsTranscript, label: Str, context: Bytes,
-                out: Bytes) -> Result<Bytes, TlsKeyFault> []
-    todo("tls-nv.tlskey.exporter")
+//
+// The exporter master secret was fixed by `advance_to_application`, from
+// the transcript through the server's Finished, so no transcript is
+// taken here.
+pub fn exporter(s: TlsSecrets, label: Str, context: Bytes,
+                var out: Bytes) -> Result<Bytes, TlsKeyFault> []
+    if s.stage != 4
+        Err(out_of_order("exporter", s))
+    else
+        let n = hkdf.hash_len(s.hash)
+        let empty = hash_of(s.hash, bytes.zeros(0))
+        let inner = hkdf_expand_label(s.hash, s.exporter_master, label, empty, bytes.zeros(n))!
+        hkdf_expand_label(s.hash, inner, "exporter", hash_of(s.hash, context), var out)
 
 // What went wrong deriving a key, in one line.
 //
@@ -282,4 +454,18 @@ pub fn exporter(s: TlsSecrets, t: TlsTranscript, label: Str, context: Bytes,
 // ```
 impl Error for TlsKeyFault
     fn message(self) -> Str
-        todo("tls-nv.tlskey.TlsKeyFault.message")
+        match self
+            TlsKeyShortOutput(need, have) =>
+                "tls key: the output buffer is ${have} bytes, it must be ${need}"
+            TlsKeyLabelTooLong(length) =>
+                "tls key: the label is ${length} bytes, the most is 255"
+            TlsKeyOutOfOrder(wanted, at) =>
+                "tls key: ${wanted} asked for while the schedule is at: ${at}"
+            TlsKeyExpandRefused(reason) =>
+                "tls key: ${reason}"
+            TlsKeyNoTranscriptToReplace =>
+                "tls key: the transcript is empty, there is no ClientHello to replace"
+            TlsKeyContextTooLong(length) =>
+                "tls key: the context is ${length} bytes, the most is 255"
+            TlsKeySequenceExhausted(limit) =>
+                "tls key: the sequence number reached ${limit}, the traffic secret must be updated"

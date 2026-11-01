@@ -29,10 +29,11 @@ for suite in "$PKG"/tests/*_tests.nv; do
   fi
 done
 
-python3 - "$WORK" <<'PY'
+python3 - "$WORK" "$PKG" <<'PY'
 import collections, glob, os, sys
 
 work = sys.argv[1]
+pkg = sys.argv[2]
 cov = collections.defaultdict(dict)
 for path in glob.glob(os.path.join(work, '*.lcov.info')):
     current = None
@@ -45,12 +46,33 @@ for path in glob.glob(os.path.join(work, '*.lcov.info')):
             n, hits = int(n), int(hits)
             cov[current][n] = cov[current].get(n, 0) + hits
 
+def excused(path):
+    # Lines under a `// cov: skip` marker: the next code line and every
+    # line indented deeper than it (docs/publishing.md, Test coverage).
+    out = set()
+    lines = open(path).read().split('\n')
+    for i, l in enumerate(lines):
+        if l.strip().startswith('// cov: skip'):
+            j = i + 1
+            while j < len(lines) and (not lines[j].strip() or lines[j].strip().startswith('//')):
+                j += 1
+            if j >= len(lines):
+                continue
+            base = len(lines[j]) - len(lines[j].lstrip())
+            out.add(j + 1)
+            k = j + 1
+            while k < len(lines) and (not lines[k].strip() or len(lines[k]) - len(lines[k].lstrip()) > base):
+                out.add(k + 1)
+                k += 1
+    return out
+
 total = covered = 0
 print('')
 for path in sorted(cov):
-    if os.sep + 'src' + os.sep not in path:
+    if not os.path.realpath(path).startswith(os.path.realpath(pkg) + os.sep + 'src' + os.sep):
         continue
-    lines = cov[path]
+    skip = excused(path)
+    lines = {n: v for n, v in cov[path].items() if n not in skip}
     hit = sum(1 for v in lines.values() if v > 0)
     missed = sorted(n for n, v in lines.items() if v == 0)
     total += len(lines)
