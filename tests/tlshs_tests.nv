@@ -114,7 +114,7 @@ fn rfc_client() -> TlsSession
     cfg = tlshs.with_suites(cfg, [TlsAes128GcmSha256])
     cfg = tlshs.with_tickets(cfg)
     let s = tlshs.client(cfg, client_random(), [x25519(client_pub())])
-    let started = expect_send(tlshs.begin(s), "send 150")
+    let started = expect_send(tlshs.begin(s), "send 144")
     var t = started
     // Our own ClientHello is not RFC 8448's, whose extensions differ;
     // put the recorded one in the transcript, as if it had been sent.
@@ -126,7 +126,7 @@ fn rfc_client() -> TlsSession
 fn test_client_against_rfc8448() [io]
     test.case("a client's first flight is a ClientHello record")
     let first = tlshs.client(tlshs.client_config("server", tlscert.empty_root_store()), client_random(), [x25519(client_pub())])
-    let s0 = expect_send(tlshs.begin(first), "send 154")
+    let s0 = expect_send(tlshs.begin(first), "send 148")
     test.assert(bytes.len(s0.outgoing) > 100)
     test.assert(tlshs.state_of(s0) == TlsWaitServerHello)
 
@@ -223,3 +223,155 @@ fn test_server_against_rfc8448() [io]
     // client can read it, and the loopback test checks that.
     let s9 = expect_send(tlshs.send_application_data(s8, app_payload()), "send 72")
     test.assert_eq(bytes.len(s9.outgoing), 72)
+
+@test
+fn test_client_answers_a_certificate_request() [io]
+    test.case("a client with no certificate answers a CertificateRequest with an empty Certificate")
+    var s = rfc_client()
+    s = expect_send(tlshs.feed(s, rec_sh() + rec_flight()), "key exchange 29")
+    s = expect_send(tlshs.supply_shared_secret(s, shared()), "certificate 1")
+    s = expect_send(tlshs.supply_certificate_verdict(s, None), "signature check")
+    s.cert_request = true
+    s = expect_send(tlshs.supply_signature_verdict(s, None), "send 66")
+    // The extra message changes the Finished, so these are not the
+    // recorded bytes; the record is 8 bytes longer (type, length, empty
+    // context, empty list).
+    test.assert_eq(bytes.len(s.outgoing), 66)
+    test.assert(tlshs.state_of(s) == TlsConnected)
+
+// ── Two sessions talking to each other ──────────────────────────────
+
+fn seeded(n: Int, seed: Int) -> Bytes
+    var b = bytes.zeros(n)
+    for i in 0..n
+        bytes.set_u8(b, i, (i * 7 + seed) & 255)
+    b
+
+fn group_entry(g: TlsNamedGroup, seed: Int) -> TlsKeyShareEntry
+    TlsKeyShareEntry { group: g, key_exchange: seeded(tlsmsg.group_key_bytes(g), seed) }
+
+fn settle(sess: TlsSession, incoming: Bytes) -> (Bytes, Str)
+    var out = bytes.zeros(0)
+    var chunk = bytes.clone(incoming)
+    var fault = ""
+    var go = true
+    var guard = 0
+    while go and guard < 60
+        guard = guard + 1
+        match tlshs.feed(sess, chunk)
+            Err(e) =>
+                fault = e.message()
+                go = false
+            Ok(st) =>
+                chunk = bytes.zeros(0)
+                match st.action
+                    TlsSendBytes(_) =>
+                        let (_, b) = tlshs.take_outgoing(sess)
+                        out = out + b
+                    TlsPerformKeyExchange(_) =>
+                        fault = refusal(tlshs.supply_shared_secret(sess, seeded(32, 99)))
+                        go = fault == ""
+                    TlsCheckCertificate(_) =>
+                        fault = refusal(tlshs.supply_certificate_verdict(sess, None))
+                        go = fault == ""
+                    TlsCheckSignature(_) =>
+                        fault = refusal(tlshs.supply_signature_verdict(sess, None))
+                        go = fault == ""
+                    TlsSignTranscript(_) =>
+                        fault = refusal(tlshs.supply_signature(sess, seeded(70, 5)))
+                        go = fault == ""
+                    TlsHandshakeDone => go = go
+                    TlsWantMoreBytes(_) => go = false
+                    TlsDeliverPlaintext(_) => go = false
+                    TlsPeerClosed => go = false
+    (out, fault)
+
+fn refusal(r: Result<TlsStep, TlsHsFault>) -> Str
+    match r
+        Ok(_) => ""
+        Err(e) => e.message()
+
+fn connect(c: TlsSession, s: TlsSession) -> Str
+    let f1 = refusal(tlshs.begin(c))
+    if f1 != ""
+        return f1
+    let f2 = refusal(tlshs.begin(s))
+    if f2 != ""
+        return f2
+    var to_server = bytes.zeros(0)
+    var to_client = bytes.zeros(0)
+    var rounds = 0
+    var fault = ""
+    while rounds < 12 and fault == "" and not (tlshs.is_handshake_done(c) and tlshs.is_handshake_done(s))
+        rounds = rounds + 1
+        let (from_c, fc) = settle(c, to_client)
+        fault = fc
+        to_server = bytes.clone(from_c)
+        to_client = bytes.zeros(0)
+        if fault == ""
+            let (from_s, fsv) = settle(s, to_server)
+            fault = fsv
+            to_client = bytes.clone(from_s)
+    fault
+
+
+fn chat_pair(suites: [TlsCipherSuite], client_groups: [TlsNamedGroup], server_groups: [TlsNamedGroup]) -> (TlsSession, TlsSession)
+    var cc = tlshs.client_config("loopback", tlscert.empty_root_store())
+    cc = tlshs.with_suites(cc, suites)
+    cc = tlshs.with_groups(cc, client_groups)
+    var sc = tlshs.server_config([cert_der()])
+    sc = tlshs.with_server_suites(sc, suites)
+    sc = tlshs.with_server_groups(sc, server_groups)
+    var shares: [TlsKeyShareEntry] = []
+    for g in client_groups
+        list.push(shares, group_entry(g, 3))
+    var server_shares: [TlsKeyShareEntry] = []
+    for g in server_groups
+        list.push(server_shares, group_entry(g, 9))
+    (tlshs.client(cc, seeded(32, 1), shares), tlshs.server(sc, seeded(32, 2), server_shares))
+
+fn one_chat(suites: [TlsCipherSuite], cg: [TlsNamedGroup], sg: [TlsNamedGroup]) -> Str
+    let (c, s) = chat_pair(suites, cg, sg)
+    let fault = connect(c, s)
+    if fault != ""
+        return fault
+    let r1 = refusal(tlshs.send_application_data(c, bytes.from_str("hello server")))
+    if r1 != ""
+        return r1
+    let (to_s, _) = settle(c, bytes.zeros(0))
+    let (_, fsv) = settle(s, to_s)
+    let (_, got) = tlshs.take_plaintext(s)
+    let r2 = refusal(tlshs.send_application_data(s, bytes.from_str("hello client")))
+    if r2 != ""
+        return r2
+    let (to_c, _) = settle(s, bytes.zeros(0))
+    let (_, fc) = settle(c, to_c)
+    let (_, back) = tlshs.take_plaintext(c)
+    "${fsv}${fc}|" + bytes.to_str(got) + "|" + bytes.to_str(back) + "|" + tlssuite.suite_name(tlshs.suite_of(c) ?? TlsUnknownSuite(0))
+
+@test
+fn test_loopback_each_suite() [io]
+    test.case("TLS_AES_128_GCM_SHA256 over X25519")
+    test.assert_eq_str(one_chat([TlsAes128GcmSha256], [TlsX25519Group], [TlsX25519Group]),
+        "|hello server|hello client|TLS_AES_128_GCM_SHA256")
+    test.case("TLS_AES_256_GCM_SHA384 over secp256r1")
+    test.assert_eq_str(one_chat([TlsAes256GcmSha384], [TlsSecp256r1Group], [TlsSecp256r1Group]),
+        "|hello server|hello client|TLS_AES_256_GCM_SHA384")
+    test.case("TLS_CHACHA20_POLY1305_SHA256")
+    test.assert_eq_str(one_chat([TlsChaCha20Poly1305Sha256], [TlsX25519Group], [TlsX25519Group]),
+        "|hello server|hello client|TLS_CHACHA20_POLY1305_SHA256")
+    test.case("the server's preference wins among the client's suites")
+    test.assert_eq_str(one_chat([TlsAes128GcmSha256, TlsChaCha20Poly1305Sha256], [TlsX25519Group], [TlsX25519Group]),
+        "|hello server|hello client|TLS_AES_128_GCM_SHA256")
+
+@test
+fn test_loopback_hello_retry_request() [io]
+    test.case("a server that takes only P-256 asks an X25519-first client to retry")
+    let (c, s) = chat_pair([TlsAes128GcmSha256], [TlsX25519Group, TlsSecp256r1Group], [TlsSecp256r1Group])
+    test.assert_eq_str(connect(c, s), "")
+    test.assert(c.hrr_done)
+    test.assert(s.hrr_done)
+    test.assert_eq(c.sent_group, 23)
+    test.case("and the secured connection carries data")
+    test.assert_eq_str(one_chat([TlsAes256GcmSha384], [TlsX25519Group, TlsSecp256r1Group], [TlsSecp256r1Group]),
+        "|hello server|hello client|TLS_AES_256_GCM_SHA384")

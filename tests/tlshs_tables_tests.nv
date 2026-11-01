@@ -1,0 +1,132 @@
+// tlshs_tables_tests.nv — the configuration builders, the alert table,
+// the words of every refusal, and the accessors of a session that has
+// not started.
+
+use std.test
+use std.bytes
+use std.list
+use tlshs
+use tlsmsg
+use tlscert
+use tlssuite
+use tlskey
+use tlsrec
+
+@test
+fn test_configuration() [io]
+    test.case("a client configuration starts from the defaults and each builder changes one thing")
+    let base = tlshs.client_config("example.org", tlscert.empty_root_store())
+    test.assert_eq_str(base.server_name, "example.org")
+    test.assert_eq(list.len(base.suites), 3)
+    test.assert_eq(list.len(base.alpn), 0)
+    test.assert(not base.keep_tickets)
+    let a = tlshs.with_alpn(base, ["h2"])
+    test.assert_eq_str(a.alpn[0], "h2")
+    let b = tlshs.with_suites(a, [TlsChaCha20Poly1305Sha256])
+    test.assert_eq(list.len(b.suites), 1)
+    test.assert_eq_str(b.alpn[0], "h2")
+    let c = tlshs.with_groups(b, [TlsSecp256r1Group])
+    test.assert_eq(tlsmsg.group_code(c.groups[0]), 23)
+    let d = tlshs.with_schemes(c, [TlsEcdsaP256Sha256])
+    test.assert_eq(list.len(d.schemes), 1)
+    let e = tlshs.with_limits(d, tlsmsg.embedded_limits(), tlscert.embedded_cert_limits())
+    test.assert_eq(e.msg_limits.max_key_shares, 1)
+    test.assert_eq(e.cert_limits.max_chain_len, 3)
+    let f = tlshs.with_tickets(e)
+    test.assert(f.keep_tickets)
+    test.assert_eq(list.len(f.suites), 1)
+
+    test.case("a server configuration likewise")
+    let s = tlshs.server_config([bytes.from_str("der")])
+    test.assert_eq(list.len(s.chain), 1)
+    test.assert(not s.request_client_auth)
+    let s1 = tlshs.with_server_alpn(s, ["h2", "http/1.1"])
+    test.assert_eq(list.len(s1.alpn), 2)
+    let s2 = tlshs.with_client_auth(s1, tlscert.root_store([bytes.from_str("root")]))
+    test.assert(s2.request_client_auth)
+    test.assert_eq(tlscert.root_count(s2.client_roots), 1)
+    let s3 = tlshs.with_server_schemes(s2, [TlsEcdsaP256Sha256])
+    test.assert_eq(list.len(s3.schemes), 1)
+    let s4 = tlshs.with_server_suites(s3, [TlsAes256GcmSha384])
+    test.assert_eq(list.len(s4.suites), 1)
+    let s5 = tlshs.with_server_groups(s4, [TlsSecp256r1Group])
+    test.assert_eq(list.len(s5.groups), 1)
+    let s6 = tlshs.with_ee_extensions(s5, [TlsExtension { kind: TlsUnknownExt(28), body: bytes.zeros(2) }])
+    test.assert_eq(list.len(s6.ee_extensions), 1)
+    test.assert(s6.request_client_auth)
+    test.assert_eq(list.len(s6.alpn), 2)
+
+    test.case("a session that has not started answers nothing")
+    let sess = tlshs.client(base, bytes.zeros(32), [])
+    test.assert(tlshs.state_of(sess) == TlsStart)
+    test.assert(tlshs.suite_of(sess) == None)
+    test.assert(tlshs.alpn_of(sess) == None)
+    test.assert(tlshs.pending_key_exchange(sess) == None)
+    test.assert(tlshs.pending_signature_input(sess) == None)
+    test.assert(tlshs.pending_signature_check(sess) == None)
+    test.assert_eq(list.len(tlshs.pending_chain(sess)), 0)
+    test.assert_eq(list.len(tlshs.peer_chain_of(sess)), 0)
+    test.assert_eq(list.len(tlshs.tickets_of(sess)), 0)
+    test.assert(not tlshs.is_handshake_done(sess))
+    match tlshs.begin(sess)
+        Err(e) => test.assert_eq_str(e.message(), "tls handshake: the peer chose a key share, which was not offered")
+        Ok(_) => test.fail("a client with no key share cannot begin")
+
+@test
+fn test_alerts() [io]
+    test.case("every alert has its registry number, both ways")
+    let codes = [0, 10, 20, 40, 42, 45, 46, 47, 48, 50, 51, 70, 71, 80, 109, 110, 112, 120, 99]
+    for code in codes
+        test.assert_eq(tlshs.alert_code(tlshs.alert_of_code(code)), code)
+    test.assert(not tlshs.is_fatal(TlsCloseNotify))
+    test.assert(tlshs.is_fatal(TlsHandshakeFailure))
+    test.assert(tlshs.is_fatal(TlsUnknownAlert(99)))
+
+    test.case("each refusal maps to the alert a peer should receive")
+    test.assert(tlshs.alert_for_fault(TlsHsUnexpectedMessage(TlsFinishedKind, TlsStart)) == TlsUnexpectedMessage)
+    test.assert(tlshs.alert_for_fault(TlsHsRecordFault(TlsRecordAllPadding)) == TlsDecodeError)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgTruncated(0))) == TlsDecodeError)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgExtensionMissing(TlsKeyShareExt))) == TlsMissingExtension)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgExtensionNotAllowed(TlsKeyShareExt))) == TlsUnsupportedExtension)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgUnsupportedVersion(3))) == TlsProtocolVersion)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgBadValue("x", 1))) == TlsIllegalParameter)
+    test.assert(tlshs.alert_for_fault(TlsHsMsgFault(TlsMsgDuplicateExtension(TlsKeyShareExt))) == TlsIllegalParameter)
+    test.assert(tlshs.alert_for_fault(TlsHsKeyFault(TlsKeyNoTranscriptToReplace)) == TlsInternalError)
+    test.assert(tlshs.alert_for_fault(TlsHsAeadFault(TlsAeadTagMismatch)) == TlsBadRecordMac)
+    test.assert(tlshs.alert_for_fault(TlsHsAeadFault(TlsAeadTruncated(1, 16))) == TlsBadRecordMac)
+    test.assert(tlshs.alert_for_fault(TlsHsAeadFault(TlsAeadSequenceExhausted(1))) == TlsInternalError)
+    test.assert(tlshs.alert_for_fault(TlsHsCertFault(TlsCertExpired("x"))) == TlsCertificateExpired)
+    test.assert(tlshs.alert_for_fault(TlsHsCertFault(TlsCertNoTrustAnchor)) == TlsUnknownCa)
+    test.assert(tlshs.alert_for_fault(TlsHsCertFault(TlsCertNameMismatch("x"))) == TlsBadCertificate)
+    test.assert(tlshs.alert_for_fault(TlsHsCertFault(TlsCertSchemeUnsupported(TlsEd25519Sig))) == TlsHandshakeFailure)
+    test.assert(tlshs.alert_for_fault(TlsHsCertFault(TlsCertNotACa(1))) == TlsBadCertificate)
+    test.assert(tlshs.alert_for_fault(TlsHsPeerAlert(TlsHandshakeFailure)) == TlsCloseNotify)
+    test.assert(tlshs.alert_for_fault(TlsHsNotOffered("x")) == TlsHandshakeFailure)
+    test.assert(tlshs.alert_for_fault(TlsHsFinishedMismatch) == TlsDecryptError)
+    test.assert(tlshs.alert_for_fault(TlsHsNothingPending("x")) == TlsInternalError)
+    test.assert(tlshs.alert_for_fault(TlsHsChangeCipherSpecTooLate) == TlsUnexpectedMessage)
+
+@test
+fn test_words() [io]
+    test.case("the words of the refusals that the state machine raises itself")
+    test.assert_eq_str(TlsHsUnexpectedMessage(TlsFinishedKind, TlsWaitFinished).message(),
+        "tls handshake: message type 20 arrived while the state is wait-finished")
+    test.assert_eq_str(TlsHsRecordFault(TlsRecordAllPadding).message(), TlsRecordAllPadding.message())
+    test.assert_eq_str(TlsHsMsgFault(TlsMsgTruncated(3)).message(), "tls message: ends early, at offset 3")
+    test.assert_eq_str(TlsHsKeyFault(TlsKeyNoTranscriptToReplace).message(), TlsKeyNoTranscriptToReplace.message())
+    test.assert_eq_str(TlsHsAeadFault(TlsAeadTagMismatch).message(), "tls aead: the tag does not match")
+    test.assert_eq_str(TlsHsCertFault(TlsCertNoTrustAnchor).message(), "tls certificate: the chain does not end at a trusted root")
+    test.assert_eq_str(TlsHsPeerAlert(TlsBadCertificate).message(), "tls handshake: the peer sent alert 42")
+    test.assert_eq_str(TlsHsNotOffered("a suite").message(), "tls handshake: the peer chose a suite, which was not offered")
+    test.assert_eq_str(TlsHsFinishedMismatch.message(), "tls handshake: the peer's Finished does not match")
+    test.assert_eq_str(TlsHsNothingPending("x").message(), "tls handshake: nothing is pending, this needs x")
+    test.assert_eq_str(TlsHsChangeCipherSpecTooLate.message(), "tls handshake: a ChangeCipherSpec record after the handshake completed")
+
+    test.case("the name of every state")
+    let states = [TlsStart, TlsWaitServerHello, TlsWaitSecondServerHello, TlsWaitClientHello, TlsWaitSecondClientHello,
+                  TlsWaitEncryptedExtensions, TlsWaitCertificate, TlsWaitCertificateVerify, TlsWaitFinished,
+                  TlsWaitClientFinished, TlsConnected, TlsClosedState, TlsFailedState]
+    var names = ""
+    for st in states
+        names = names + tlshs.state_name(st) + ","
+    test.assert_eq_str(names, "start,wait-server-hello,wait-second-server-hello,wait-client-hello,wait-second-client-hello,wait-encrypted-extensions,wait-certificate,wait-certificate-verify,wait-finished,wait-client-finished,connected,closed,failed,")

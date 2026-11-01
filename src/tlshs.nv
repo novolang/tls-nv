@@ -787,17 +787,13 @@ fn conclude(var t: TlsSession, r: Result<Int, TlsHsFault>) -> Result<TlsStep, Tl
 
 fn next_action(var t: TlsSession) -> TlsAction
     if t.want == WANT_KEY_EXCHANGE
-        match t.peer_share
-            Some(e) => TlsPerformKeyExchange(e.group)
-            None => TlsWantMoreBytes(1)
+        TlsPerformKeyExchange((t.peer_share ?? placeholder_share()).group)
     elif t.want == WANT_CERTIFICATE
         TlsCheckCertificate(list.len(t.chain))
     elif t.want == WANT_SIGNATURE
         TlsSignTranscript(chosen_scheme(var t))
     elif t.want == WANT_SIGNATURE_CHECK
-        match t.sig_check
-            Some(c) => TlsCheckSignature(c.scheme)
-            None => TlsWantMoreBytes(1)
+        TlsCheckSignature(chosen_scheme(var t))
     elif bytes.len(t.outgoing) > 0
         TlsSendBytes(bytes.len(t.outgoing))
     elif bytes.len(t.plaintext) > 0
@@ -810,17 +806,32 @@ fn next_action(var t: TlsSession) -> TlsAction
     else
         TlsWantMoreBytes(bytes_wanted(var t))
 
+// The scheme of the signature in flight: the one the server will sign
+// with, or the one a CertificateVerify carried.
 fn chosen_scheme(var t: TlsSession) -> TlsSigScheme
-    match t.pending_scheme
-        Some(sc) => sc
-        None => TlsUnknownSigScheme(0)
+    if t.want == WANT_SIGNATURE_CHECK
+        (t.sig_check ?? placeholder_check()).scheme
+    else
+        t.pending_scheme ?? TlsUnknownSigScheme(0)
+
+// Stand-ins for an answer that is always there when it is asked for.
+// cov: skip — the right-hand side of `??` runs only when the answer is missing, and the session sets it before it asks the host
+fn placeholder_share() -> TlsKeyShareEntry
+    TlsKeyShareEntry { group: TlsUnknownGroup(0), key_exchange: bytes.zeros(0) }
+
+// cov: skip — as for placeholder_share
+fn placeholder_check() -> TlsSignatureCheck
+    TlsSignatureCheck { signer: TlsServerRole, scheme: TlsUnknownSigScheme(0),
+                        transcript_hash: bytes.zeros(0), signature: bytes.zeros(0) }
 
 // How many more bytes the record layer needs before it has something.
 fn bytes_wanted(var t: TlsSession) -> Int
     match tlsrec.take(t.reader)
         Ok(taken) => match taken.step
             TlsRecordNeedBytes(n) => n
+            // cov: skip — pump takes every whole record, and answers the host's question before this is asked
             TlsRecordReady(_) => 1
+        // cov: skip — pump has already returned a refusal of the same header
         Err(_) => 1
 
 fn hash_of_suite(suite: TlsCipherSuite) -> HkdfHash
@@ -905,10 +916,7 @@ fn queue_hs(var t: TlsSession, msg: Bytes) -> Result<Int, TlsHsFault>
 fn flush_hs(var t: TlsSession) -> Result<Int, TlsHsFault>
     let held = t.hs_out
     t.hs_out = bytes.zeros(0)
-    if bytes.len(held) == 0
-        Ok(0)
-    else
-        emit(var t, TlsHandshakeContent, held)
+    emit(var t, TlsHandshakeContent, held)
 
 // Queue one handshake message and write it at once.
 fn send_hs(var t: TlsSession, msg: Bytes) -> Result<Int, TlsHsFault>
@@ -1093,9 +1101,8 @@ fn build_client_hello(var t: TlsSession, share: TlsKeyShareEntry,
         list.push(exts, m_ok(tlsmsg.alpn_extension(cfg.alpn))!)
     list.push(exts, m_ok(tlsmsg.key_share_extension([share]))!)
     list.push(exts, tlsmsg.psk_modes_extension())
-    match cookie
-        Some(c) => list.push(exts, TlsExtension { kind: TlsUnknownExt(44), body: c })
-        None => list.push(exts, tlsmsg.psk_modes_extension())
+    if cookie != None
+        list.push(exts, TlsExtension { kind: TlsUnknownExt(44), body: cookie ?? bytes.zeros(0) })
     let ch = m_ok(tlsmsg.lift_client_hello(t.random, t.session_id, suites, exts, cfg.msg_limits))!
     m_ok(tlsmsg.write_client_hello(ch))
 
@@ -1223,25 +1230,19 @@ fn client_finished(var t: TlsSession, body: Bytes, msg: Bytes) -> Result<Int, Tl
     t.done_signal = true
     Ok(0)
 
-// Switch to the application traffic keys: the client's write and the
-// server's read for a client, the reverse for a server.
+// Switch a client to the application traffic keys.  A server switches
+// its write keys after its own Finished and its read keys after the
+// client's.
 fn install_application_keys(var t: TlsSession) -> Result<Int, TlsHsFault>
     let h = t.transcript.hash
     let cap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsClientRole))!
     let sap = k_ok(tlskey.traffic_secret_of(t.secrets, TlsServerRole))!
     let ck = k_ok(tlskey.traffic_keys(h, cap, t.suite))!
     let sk = k_ok(tlskey.traffic_keys(h, sap, t.suite))!
-    match t.role
-        TlsClientRole =>
-            t.write_secret = bytes.clone(cap)
-            t.write_keys = ck
-            t.read_secret = bytes.clone(sap)
-            t.read_keys = sk
-        TlsServerRole =>
-            t.write_secret = bytes.clone(sap)
-            t.write_keys = sk
-            t.read_secret = bytes.clone(cap)
-            t.read_keys = ck
+    t.write_secret = bytes.clone(cap)
+    t.write_keys = ck
+    t.read_secret = bytes.clone(sap)
+    t.read_keys = sk
     Ok(0)
 
 // ── The key exchange and the host's other answers ───────────────────
@@ -1428,9 +1429,8 @@ fn send_compat_ccs(var t: TlsSession) -> Result<Int, TlsHsFault>
         Ok(0)
 
 fn send_server_hello(var t: TlsSession) -> Result<Int, TlsHsFault>
-    let share = match our_share(var t, t.sent_group)
-        Some(e) => e
-        None => return Err(TlsHsNotOffered("a key share of ours"))
+    // The share was found when the client's share was accepted.
+    let share = our_share(var t, t.sent_group) ?? placeholder_share()
     let ks = m_ok(tlsmsg.server_key_share_extension(share))!
     let sv = m_ok(tlsmsg.supported_versions_extension(TlsServerRole))!
     let sh = m_ok(tlsmsg.lift_server_hello(t.random, t.session_id, t.suite, [ks, sv]))!

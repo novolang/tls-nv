@@ -1,0 +1,690 @@
+// tlshs_faults_tests.nv — what the handshake state machine refuses.
+//
+// A connected pair is built first (tlshs_tests.nv has the driver, which
+// this file repeats because a helper two suites share is written into
+// each), and its keys are then used to forge records: a record sealed
+// under the key a session reads with is accepted as authentic, so any
+// message can be put in front of any state.
+
+use std.test
+use std.bytes
+use std.list
+use tlshs
+use tlsmsg
+use tlscert
+use tlskey
+use tlssuite
+use tlsrec
+
+fn hx(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn seeded(n: Int, seed: Int) -> Bytes
+    var b = bytes.zeros(n)
+    for i in 0..n
+        bytes.set_u8(b, i, (i * 7 + seed) & 255)
+    b
+
+fn group_entry(g: TlsNamedGroup, seed: Int) -> TlsKeyShareEntry
+    TlsKeyShareEntry { group: g, key_exchange: seeded(tlsmsg.group_key_bytes(g), seed) }
+
+fn settle(sess: TlsSession, incoming: Bytes) -> (Bytes, Str)
+    var out = bytes.zeros(0)
+    var chunk = bytes.clone(incoming)
+    var fault = ""
+    var go = true
+    var guard = 0
+    while go and guard < 60
+        guard = guard + 1
+        match tlshs.feed(sess, chunk)
+            Err(e) =>
+                fault = e.message()
+                go = false
+            Ok(st) =>
+                chunk = bytes.zeros(0)
+                match st.action
+                    TlsSendBytes(_) =>
+                        let (_, b) = tlshs.take_outgoing(sess)
+                        out = out + b
+                    TlsPerformKeyExchange(_) =>
+                        fault = refusal(tlshs.supply_shared_secret(sess, seeded(32, 99)))
+                        go = fault == ""
+                    TlsCheckCertificate(_) =>
+                        fault = refusal(tlshs.supply_certificate_verdict(sess, None))
+                        go = fault == ""
+                    TlsCheckSignature(_) =>
+                        fault = refusal(tlshs.supply_signature_verdict(sess, None))
+                        go = fault == ""
+                    TlsSignTranscript(_) =>
+                        fault = refusal(tlshs.supply_signature(sess, seeded(70, 5)))
+                        go = fault == ""
+                    TlsHandshakeDone => go = go
+                    TlsWantMoreBytes(_) => go = false
+                    TlsDeliverPlaintext(_) => go = false
+                    TlsPeerClosed => go = false
+    (out, fault)
+
+fn refusal(r: Result<TlsStep, TlsHsFault>) -> Str
+    match r
+        Ok(_) => ""
+        Err(e) => e.message()
+
+fn connect(c: TlsSession, s: TlsSession) -> Str
+    let f1 = refusal(tlshs.begin(c))
+    if f1 != ""
+        return f1
+    let f2 = refusal(tlshs.begin(s))
+    if f2 != ""
+        return f2
+    var to_server = bytes.zeros(0)
+    var to_client = bytes.zeros(0)
+    var rounds = 0
+    var fault = ""
+    while rounds < 12 and fault == "" and not (tlshs.is_handshake_done(c) and tlshs.is_handshake_done(s))
+        rounds = rounds + 1
+        let (from_c, fc) = settle(c, to_client)
+        fault = fc
+        to_server = bytes.clone(from_c)
+        to_client = bytes.zeros(0)
+        if fault == ""
+            let (from_s, fsv) = settle(s, to_server)
+            fault = fsv
+            to_client = bytes.clone(from_s)
+    fault
+
+fn pair(suites: [TlsCipherSuite]) -> (TlsSession, TlsSession)
+    var cc = tlshs.client_config("loopback", tlscert.empty_root_store())
+    cc = tlshs.with_suites(cc, suites)
+    cc = tlshs.with_tickets(cc)
+    var sc = tlshs.server_config([hx("3082")])
+    sc = tlshs.with_server_suites(sc, suites)
+    (tlshs.client(cc, seeded(32, 1), [group_entry(TlsX25519Group, 3), group_entry(TlsSecp256r1Group, 4)]),
+     tlshs.server(sc, seeded(32, 2), [group_entry(TlsX25519Group, 9), group_entry(TlsSecp256r1Group, 8)]))
+
+// A connected client and server.
+fn connected() -> (TlsSession, TlsSession)
+    let (c, s) = pair([TlsAes128GcmSha256])
+    let fault = connect(c, s)
+    if fault != ""
+        test.fail(fault)
+    (c, s)
+
+// A record the reader would accept as authentic: `content` of the inner
+// type `kind`, sealed under the reader's current key and sequence.
+fn forge(reader: TlsSession, kind: Int, content: Bytes) -> Bytes
+    let inner = content + bytes.u8(kind)
+    let ct_len = bytes.len(inner) + 16
+    let aad = tlssuite.record_aad(23, ct_len)
+    var c = bytes.cursor_be(bytes.zeros(ct_len))
+    let _ = tlssuite.seal_into(reader.suite, reader.read_keys.key, reader.read_keys.iv,
+                               reader.read_keys.sequence, aad, inner, var c)
+    aad + c.finish()
+
+fn plain_record(kind: Int, content: Bytes) -> Bytes
+    tlssuite.record_aad(kind, bytes.len(content)) + content
+
+// Feed and answer the words of the refusal, or "ok".
+fn says(sess: TlsSession, chunk: Bytes) -> Str
+    match tlshs.feed(sess, chunk)
+        Ok(_) => "ok"
+        Err(e) => e.message()
+
+fn hs_msg(code: Int, body: Bytes) -> Bytes
+    bytes.u8(code) + bytes.u8(0) + bytes.u16_be(bytes.len(body)) + body
+
+fn sh_msg(random: Bytes, echo: Bytes, suite: Int, exts: [TlsExtension]) -> Bytes
+    let sh = tlsmsg.lift_server_hello(random, echo, tlssuite.suite_of_code(suite), exts)
+    match sh
+        Ok(h) => match tlsmsg.write_server_hello(h)
+            Ok(w) => w
+            Err(_) => bytes.zeros(0)
+        Err(_) => bytes.zeros(0)
+
+fn ext_ok(r: Result<TlsExtension, TlsMsgFault>) -> TlsExtension
+    match r
+        Ok(e) => e
+        Err(_) => TlsExtension { kind: TlsUnknownExt(65535), body: bytes.zeros(0) }
+
+fn sv_server() -> TlsExtension
+    ext_ok(tlsmsg.supported_versions_extension(TlsServerRole))
+
+fn ks_ext(g: TlsNamedGroup, key: Bytes) -> TlsExtension
+    ext_ok(tlsmsg.server_key_share_extension(TlsKeyShareEntry { group: g, key_exchange: key }))
+
+// A client that has sent its ClientHello.
+fn waiting_client() -> TlsSession
+    let (c, _) = pair([TlsAes128GcmSha256])
+    let _ = tlshs.begin(c)
+    c
+
+fn waiting_p256_only_client() -> TlsSession
+    let (c0, _) = pair([TlsAes128GcmSha256])
+    var c = c0
+    c.shares = [group_entry(TlsX25519Group, 3)]
+    let _ = tlshs.begin(c)
+    c
+
+@test
+fn test_client_hello_answers() [io]
+    test.case("a message of the wrong type for the state")
+    let c = waiting_client()
+    test.assert_eq_str(says(c, plain_record(22, hs_msg(20, bytes.zeros(32)))),
+        "tls handshake: message type 20 arrived while the state is wait-server-hello")
+
+    test.case("application data, or a bad ChangeCipherSpec, before the keys")
+    test.assert_eq_str(says(waiting_client(), plain_record(23, hx("00"))),
+        "tls handshake: message type 23 arrived while the state is wait-server-hello")
+    test.assert_eq_str(says(waiting_client(), plain_record(20, hx("02"))),
+        "tls handshake: message type 20 arrived while the state is wait-server-hello")
+    test.assert_eq_str(says(waiting_client(), plain_record(20, hx("01"))), "ok")
+    test.assert_eq_str(says(waiting_client(), plain_record(99, hx("01"))),
+        "tls handshake: message type 99 arrived while the state is wait-server-hello")
+
+    test.case("alerts: a fatal one, a close_notify before the handshake, a malformed one")
+    test.assert_eq_str(says(waiting_client(), plain_record(21, hx("0228"))), "tls handshake: the peer sent alert 40")
+    test.assert_eq_str(says(waiting_client(), plain_record(21, hx("0100"))), "tls handshake: the peer sent alert 0")
+    test.assert_eq_str(says(waiting_client(), plain_record(21, hx("02"))),
+        "tls message: alert length has the value 1, which is not allowed")
+
+    test.case("a record the record layer refuses")
+    test.assert_eq_str(says(waiting_client(), hx("1603030000")), "tls record: a zero-length fragment")
+
+    test.case("a ServerHello that is not what was offered")
+    let ok_share = ks_ext(TlsX25519Group, seeded(32, 1))
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), hx("01"), 0x1301, [ok_share, sv_server()]))),
+        "tls handshake: the peer chose a session id echo, which was not offered")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1304, [ok_share, sv_server()]))),
+        "tls handshake: the peer chose a cipher suite, which was not offered")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1301, [ok_share]))),
+        "tls message: extension 43 is missing")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1301, [sv_server()]))),
+        "tls message: extension 51 is missing")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1301, [ks_ext(TlsSecp256r1Group, seeded(65, 1)), sv_server()]))),
+        "tls handshake: the peer chose a key share group, which was not offered")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1301, [ks_ext(TlsX25519Group, seeded(31, 1)), sv_server()]))),
+        "tls message: key share length has the value 31, which is not allowed")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(seeded(32, 4), bytes.zeros(0), 0x1301,
+        [ok_share, sv_server(), TlsExtension { kind: TlsPreSharedKeyExt, body: hx("0000") }]))),
+        "tls handshake: the peer chose a pre-shared key, which was not offered")
+
+@test
+fn test_client_hello_retry_answers() [io]
+    let hrr = tlsmsg.hello_retry_random()
+    test.case("a HelloRetryRequest for P-256 is answered with a second ClientHello")
+    let c = waiting_client()
+    test.assert_eq_str(says(c, plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsSecp256r1Group)]))), "ok")
+    test.assert(tlshs.state_of(c) == TlsWaitSecondServerHello)
+    test.assert(bytes.len(c.outgoing) > 100)
+
+    test.case("a second HelloRetryRequest is refused")
+    test.assert_eq_str(says(c, plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsSecp256r1Group)]))),
+        "tls handshake: message type 2 arrived while the state is wait-second-server-hello")
+
+    test.case("a cookie is echoed in the second ClientHello")
+    let c2 = waiting_client()
+    let cookie = TlsExtension { kind: TlsUnknownExt(44), body: hx("0004c0ffee00") }
+    test.assert_eq_str(says(c2, plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsSecp256r1Group), cookie]))), "ok")
+    test.assert(bytes.find(c2.outgoing, hx("c0ffee"), 0) != None)
+
+    test.case("a retry that cannot be honoured")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server()]))),
+        "tls message: extension 51 is missing")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsX25519Group)]))),
+        "tls handshake: the peer chose a group already sent, which was not offered")
+    test.assert_eq_str(says(waiting_client(), plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsSecp384r1Group)]))),
+        "tls handshake: the peer chose a retry group, which was not offered")
+    test.assert_eq_str(says(waiting_p256_only_client(), plain_record(22, sh_msg(hrr, bytes.zeros(0), 0x1301, [sv_server(), tlsmsg.retry_key_share_extension(TlsSecp256r1Group)]))),
+        "tls handshake: the peer chose a key share for the requested group, which was not offered")
+
+fn eevent(protocols: [Str]) -> Bytes
+    let e = ext_ok(tlsmsg.alpn_extension(protocols))
+    match tlsmsg.write_encrypted_extensions([e])
+        Ok(w) => w
+        Err(_) => bytes.zeros(0)
+
+fn cert_msg(ctx: Bytes, n: Int) -> Bytes
+    var entries: [TlsCertEntry] = []
+    for i in 0..n
+        list.push(entries, TlsCertEntry { cert: seeded(20, i), extensions: [] })
+    match tlsmsg.write_certificate(TlsCertificateMsg { request_context: ctx, entries: entries })
+        Ok(w) => w
+        Err(_) => bytes.zeros(0)
+
+fn cv_msg(scheme: TlsSigScheme) -> Bytes
+    match tlsmsg.write_certificate_verify(TlsCertVerifyMsg { scheme: scheme, signature: seeded(70, 1) })
+        Ok(w) => w
+        Err(_) => bytes.zeros(0)
+
+fn client_in(st: TlsHsState) -> TlsSession
+    let (c0, _) = connected()
+    var c = c0
+    c.state = st
+    c
+
+fn server_in(st: TlsHsState) -> TlsSession
+    let (_, s0) = connected()
+    var s = s0
+    s.state = st
+    s
+
+@test
+fn test_client_encrypted_flight_answers() [io]
+    test.case("EncryptedExtensions: an ALPN protocol that was not offered, and one that was")
+    let c = client_in(TlsWaitEncryptedExtensions)
+    test.assert_eq_str(says(c, forge(c, 22, eevent(["h2"]))),
+        "tls handshake: the peer chose an application protocol, which was not offered")
+    var c2 = client_in(TlsWaitEncryptedExtensions)
+    c2.ccfg = tlshs.with_alpn(c2.ccfg, ["h2", "http/1.1"])
+    test.assert_eq_str(says(c2, forge(c2, 22, eevent(["http/1.1"]))), "ok")
+    test.assert_eq_str(tlshs.alpn_of(c2) ?? "none", "http/1.1")
+    test.assert(tlshs.state_of(c2) == TlsWaitCertificate)
+
+    test.case("EncryptedExtensions: none at all")
+    let c3 = client_in(TlsWaitEncryptedExtensions)
+    test.assert_eq_str(says(c3, forge(c3, 22, hx("080000020000"))), "ok")
+    test.assert(tlshs.alpn_of(c3) == None)
+
+    test.case("the wrong message in each waiting state")
+    let c4 = client_in(TlsWaitEncryptedExtensions)
+    test.assert_eq_str(says(c4, forge(c4, 22, cert_msg(bytes.zeros(0), 1))),
+        "tls handshake: message type 11 arrived while the state is wait-encrypted-extensions")
+    let c5 = client_in(TlsWaitCertificate)
+    test.assert_eq_str(says(c5, forge(c5, 22, cv_msg(TlsRsaPssRsaeSha256))),
+        "tls handshake: message type 15 arrived while the state is wait-certificate")
+    let c6 = client_in(TlsWaitCertificateVerify)
+    test.assert_eq_str(says(c6, forge(c6, 22, cert_msg(bytes.zeros(0), 1))),
+        "tls handshake: message type 11 arrived while the state is wait-certificate-verify")
+    let c7 = client_in(TlsWaitFinished)
+    test.assert_eq_str(says(c7, forge(c7, 22, cert_msg(bytes.zeros(0), 1))),
+        "tls handshake: message type 11 arrived while the state is wait-finished")
+    let c8 = client_in(TlsWaitClientHello)
+    test.assert_eq_str(says(c8, forge(c8, 22, cert_msg(bytes.zeros(0), 1))),
+        "tls handshake: message type 11 arrived while the state is wait-client-hello")
+
+    test.case("Certificate: a request context, an empty list, then a good one")
+    let c9 = client_in(TlsWaitCertificate)
+    test.assert_eq_str(says(c9, forge(c9, 22, cert_msg(hx("01"), 1))),
+        "tls message: certificate_request_context length has the value 1, which is not allowed")
+    let c10 = client_in(TlsWaitCertificate)
+    test.assert_eq_str(says(c10, forge(c10, 22, cert_msg(bytes.zeros(0), 0))),
+        "tls message: certificate_list length has the value 0, which is not allowed")
+    let c11 = client_in(TlsWaitCertificate)
+    test.assert_eq_str(says(c11, forge(c11, 22, cert_msg(bytes.zeros(0), 2))), "ok")
+    test.assert_eq(c11.want, 2)
+    test.assert_eq(list.len(tlshs.pending_chain(c11)), 2)
+
+    test.case("the host's verdict: a refusal, and an answer nobody asked for")
+    test.assert_eq_str(refusal(tlshs.supply_certificate_verdict(c11, Some(TlsCertNoTrustAnchor))),
+        "tls certificate: the chain does not end at a trusted root")
+    test.assert(tlshs.state_of(c11) == TlsFailedState)
+    let (c12, _) = connected()
+    test.assert_eq_str(refusal(tlshs.supply_certificate_verdict(c12, None)),
+        "tls handshake: nothing is pending, this needs a certificate verdict")
+    test.assert_eq_str(refusal(tlshs.supply_shared_secret(c12, seeded(32, 1))),
+        "tls handshake: nothing is pending, this needs a shared secret")
+    test.assert_eq_str(refusal(tlshs.supply_signature(c12, seeded(32, 1))),
+        "tls handshake: nothing is pending, this needs a signature")
+    test.assert_eq_str(refusal(tlshs.supply_signature_verdict(c12, None)),
+        "tls handshake: nothing is pending, this needs a certificate verdict")
+
+    test.case("CertificateVerify: a scheme the client did not advertise, and one it did")
+    let c13 = client_in(TlsWaitCertificateVerify)
+    test.assert_eq_str(says(c13, forge(c13, 22, cv_msg(TlsEd25519Sig))),
+        "tls handshake: the peer chose a signature scheme, which was not offered")
+    let c14 = client_in(TlsWaitCertificateVerify)
+    test.assert_eq_str(says(c14, forge(c14, 22, cv_msg(TlsRsaPssRsaeSha256))), "ok")
+    test.assert_eq(c14.want, 4)
+    test.assert_eq_str(refusal(tlshs.supply_signature_verdict(c14, Some(TlsCertBadSignature(0)))),
+        "tls certificate: the signature of certificate 0 does not verify")
+
+    test.case("Finished: the wrong value")
+    let c15 = client_in(TlsWaitFinished)
+    test.assert_eq_str(says(c15, forge(c15, 22, hs_msg(20, seeded(32, 3)))), "tls handshake: the peer's Finished does not match")
+    test.assert(tlshs.state_of(c15) == TlsFailedState)
+    test.assert_eq_str(says(c15, bytes.zeros(0)), "tls handshake: nothing is pending, this needs a session that has not ended")
+
+    test.case("a CertificateRequest is noted, and answered with an empty Certificate later")
+    let c17 = client_in(TlsWaitCertificate)
+    test.assert_eq_str(says(c17, forge(c17, 22, hs_msg(13, hx("0000")))), "ok")
+    test.assert(c17.cert_request)
+    test.assert(tlshs.state_of(c17) == TlsWaitCertificate)
+
+// ── The server's side ───────────────────────────────────────────────
+
+fn std_exts(groups: [TlsNamedGroup], shares: [TlsKeyShareEntry], schemes: [TlsSigScheme],
+            alpn: [Str], tls13: Bool) -> [TlsExtension]
+    var exts: [TlsExtension] = []
+    if tls13
+        list.push(exts, ext_ok(tlsmsg.supported_versions_extension(TlsClientRole)))
+    list.push(exts, ext_ok(tlsmsg.supported_groups_extension(groups)))
+    list.push(exts, ext_ok(tlsmsg.signature_algorithms_extension(schemes)))
+    if list.len(alpn) > 0
+        list.push(exts, ext_ok(tlsmsg.alpn_extension(alpn)))
+    list.push(exts, ext_ok(tlsmsg.key_share_extension(shares)))
+    exts
+
+fn hello_record(suites: [TlsCipherSuite], exts: [TlsExtension]) -> Bytes
+    match tlsmsg.lift_client_hello(seeded(32, 6), bytes.zeros(0), suites, exts, tlsmsg.default_limits())
+        Err(_) => bytes.zeros(0)
+        Ok(ch) => match tlsmsg.write_client_hello(ch)
+            Ok(w) => plain_record(22, w)
+            Err(_) => bytes.zeros(0)
+
+fn hello_record_with_id(suites: [TlsCipherSuite], id: Bytes, exts: [TlsExtension]) -> Bytes
+    match tlsmsg.lift_client_hello(seeded(32, 6), id, suites, exts, tlsmsg.default_limits())
+        Err(_) => bytes.zeros(0)
+        Ok(ch) => match tlsmsg.write_client_hello(ch)
+            Ok(w) => plain_record(22, w)
+            Err(_) => bytes.zeros(0)
+
+fn good_hello() -> Bytes
+    hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsEcdsaP256Sha256, TlsRsaPssRsaeSha256], [], true))
+
+fn waiting_server() -> TlsSession
+    let (_, s) = pair([TlsAes128GcmSha256])
+    let _ = tlshs.begin(s)
+    s
+
+@test
+fn test_server_answers() [io]
+    test.case("a ClientHello that offers no TLS 1.3")
+    test.assert_eq_str(says(waiting_server(), hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], [], false))),
+        "tls message: version 771 is not TLS 1.3")
+
+    test.case("no common cipher suite, signature scheme, protocol or group")
+    test.assert_eq_str(says(waiting_server(), hello_record([TlsChaCha20Poly1305Sha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], [], true))),
+        "tls handshake: the peer chose a common cipher suite, which was not offered")
+    test.assert_eq_str(says(waiting_server(), hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsEd25519Sig], [], true))),
+        "tls handshake: the peer chose a common signature scheme, which was not offered")
+    var alpn_server = waiting_server()
+    alpn_server.scfg = tlshs.with_server_alpn(alpn_server.scfg, ["h2"])
+    test.assert_eq_str(says(alpn_server, hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], ["spdy"], true))),
+        "tls handshake: the peer chose an application protocol, which was not offered")
+    test.assert_eq_str(says(waiting_server(), hello_record([TlsAes128GcmSha256],
+        std_exts([TlsSecp384r1Group], [], [TlsRsaPssRsaeSha256], [], true))),
+        "tls handshake: the peer chose a common key exchange group, which was not offered")
+
+    test.case("an ALPN match is recorded")
+    var alpn_ok = waiting_server()
+    alpn_ok.scfg = tlshs.with_server_alpn(alpn_ok.scfg, ["h2", "http/1.1"])
+    test.assert_eq_str(says(alpn_ok, hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], ["http/1.1", "h2"], true))), "ok")
+    test.assert_eq_str(tlshs.alpn_of(alpn_ok) ?? "none", "h2")
+
+    test.case("the wrong message type in each state")
+    test.assert_eq_str(says(waiting_server(), plain_record(22, hs_msg(20, seeded(32, 1)))),
+        "tls handshake: message type 20 arrived while the state is wait-client-hello")
+    let s2 = server_in(TlsWaitSecondClientHello)
+    test.assert_eq_str(says(s2, forge(s2, 22, hs_msg(20, seeded(32, 1)))),
+        "tls handshake: message type 20 arrived while the state is wait-second-client-hello")
+    let s3 = server_in(TlsWaitClientFinished)
+    test.assert_eq_str(says(s3, forge(s3, 22, cert_msg(bytes.zeros(0), 1))),
+        "tls handshake: message type 11 arrived while the state is wait-client-finished")
+    let s4 = server_in(TlsWaitClientFinished)
+    test.assert_eq_str(says(s4, forge(s4, 22, hs_msg(20, seeded(32, 1)))),
+        "tls handshake: the peer's Finished does not match")
+    let s5 = server_in(TlsStart)
+    test.assert_eq_str(says(s5, forge(s5, 22, hs_msg(20, seeded(32, 1)))),
+        "tls handshake: message type 20 arrived while the state is start")
+
+    test.case("a session that is not set up to serve")
+    var no_chain = tlshs.server(tlshs.server_config([]), seeded(32, 2), [group_entry(TlsX25519Group, 9)])
+    test.assert_eq_str(refusal(tlshs.begin(no_chain)), "tls handshake: the peer chose a certificate chain, which was not offered")
+    let authed = tlshs.server(tlshs.with_client_auth(tlshs.server_config([hx("3082")]), tlscert.empty_root_store()), seeded(32, 2), [])
+    test.assert_eq_str(refusal(tlshs.begin(authed)), "tls handshake: the peer chose client authentication, which was not offered")
+    let again = waiting_server()
+    test.assert_eq_str(refusal(tlshs.begin(again)), "tls handshake: nothing is pending, this needs a session that has not begun")
+
+@test
+fn test_server_hello_retry_answers() [io]
+    test.case("no share in a group the server takes, but a group it takes is supported: ask again")
+    let (_, s0) = pair([TlsAes128GcmSha256])
+    var s = s0
+    s.scfg = tlshs.with_server_groups(s.scfg, [TlsSecp256r1Group])
+    let _ = tlshs.begin(s)
+    let exts = std_exts([TlsX25519Group, TlsSecp256r1Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], [], true)
+    test.assert_eq_str(says(s, hello_record([TlsAes128GcmSha256], exts)), "ok")
+    test.assert(tlshs.state_of(s) == TlsWaitSecondClientHello)
+    test.assert(bytes.len(s.outgoing) > 50)
+
+    test.case("a second hello that still has no usable share is refused")
+    test.assert_eq_str(says(s, hello_record([TlsAes128GcmSha256], exts)),
+        "tls handshake: the peer chose a key share group, which was not offered")
+
+    test.case("a second hello in another suite, or the wrong group, is refused")
+    let (_, t0) = pair([TlsAes128GcmSha256, TlsChaCha20Poly1305Sha256])
+    var t = t0
+    t.scfg = tlshs.with_server_groups(t.scfg, [TlsX25519Group, TlsSecp256r1Group])
+    t.scfg = tlshs.with_server_suites(t.scfg, [TlsAes128GcmSha256, TlsChaCha20Poly1305Sha256])
+    let _ = tlshs.begin(t)
+    t.sent_group = 23
+    t.state = TlsWaitSecondClientHello
+    t.suite = TlsChaCha20Poly1305Sha256
+    let both = std_exts([TlsX25519Group, TlsSecp256r1Group], [group_entry(TlsSecp256r1Group, 5)], [TlsRsaPssRsaeSha256], [], true)
+    test.assert_eq_str(says(t, hello_record([TlsAes128GcmSha256], both)),
+        "tls handshake: the peer chose the cipher suite of the first hello, which was not offered")
+    let (_, u0) = pair([TlsAes128GcmSha256])
+    var u = u0
+    let _ = tlshs.begin(u)
+    u.sent_group = 29
+    u.state = TlsWaitSecondClientHello
+    u.suite = TlsAes128GcmSha256
+    test.assert_eq_str(says(u, hello_record([TlsAes128GcmSha256], both)),
+        "tls handshake: the peer chose the group of the retry, which was not offered")
+
+    test.case("the client's share length is checked, a good one is accepted")
+    let (_, v0) = pair([TlsAes128GcmSha256])
+    var v = v0
+    let _ = tlshs.begin(v)
+    let short = TlsKeyShareEntry { group: TlsX25519Group, key_exchange: seeded(31, 1) }
+    test.assert_eq_str(says(v, hello_record([TlsAes128GcmSha256],
+        std_exts([TlsX25519Group, TlsSecp256r1Group], [short], [TlsRsaPssRsaeSha256], [], true))), "ok")
+    test.assert(tlshs.state_of(v) == TlsWaitSecondClientHello)
+
+// ── After the handshake ─────────────────────────────────────────────
+
+fn ticket_msg() -> Bytes
+    hs_msg(4, hx("0000001e01020304") + hx("0100") + hx("0003") + hx("aabbcc") + hx("0000"))
+
+fn data_roundtrip(a: TlsSession, b: TlsSession, text: Str) -> Str
+    let r = refusal(tlshs.send_application_data(a, bytes.from_str(text)))
+    if r != ""
+        return r
+    let (wire, f1) = settle(a, bytes.zeros(0))
+    let (_, f2) = settle(b, wire)
+    let (_, got) = tlshs.take_plaintext(b)
+    f1 + f2 + bytes.to_str(got)
+
+@test
+fn test_after_the_handshake() [io]
+    test.case("a KeyUpdate that asks for one back ratchets both directions")
+    let (c, s) = connected()
+    test.assert_eq_str(refusal(tlshs.request_key_update(c, true)), "")
+    let (wire, f1) = settle(c, bytes.zeros(0))
+    let (back, f2) = settle(s, wire)
+    let (_, f3) = settle(c, back)
+    test.assert_eq_str(f1 + f2 + f3, "")
+    test.assert_eq(c.write_keys.sequence, 0)
+    test.assert_eq(s.read_keys.sequence, 0)
+    test.assert_eq_str(data_roundtrip(c, s, "after the update, up"), "after the update, up")
+    test.assert_eq_str(data_roundtrip(s, c, "after the update, down"), "after the update, down")
+
+    test.case("a KeyUpdate that does not ask updates the sender only")
+    let (c2, s2) = connected()
+    test.assert_eq_str(refusal(tlshs.request_key_update(s2, false)), "")
+    let (wire2, g1) = settle(s2, bytes.zeros(0))
+    let (_, g2) = settle(c2, wire2)
+    test.assert_eq_str(g1 + g2, "")
+    test.assert_eq_str(data_roundtrip(s2, c2, "one way"), "one way")
+    test.assert_eq_str(data_roundtrip(c2, s2, "the other way"), "the other way")
+
+    test.case("a large write is split across records and arrives whole")
+    let (c3, s3) = connected()
+    let big = bytes.to_str(seeded(40000, 65))
+    test.assert_eq(str.len(data_roundtrip(c3, s3, "")), 0)
+    let r = refusal(tlshs.send_application_data(c3, bytes.zeros(40000)))
+    test.assert_eq_str(r, "")
+    test.assert(bytes.len(c3.outgoing) > 40000 + 3 * 21 - 1)
+    let (wire3, h1) = settle(c3, bytes.zeros(0))
+    let (_, h2) = settle(s3, wire3)
+    let (_, got3) = tlshs.take_plaintext(s3)
+    test.assert_eq(bytes.len(got3), 40000)
+    test.assert_eq_str(h1 + h2, "")
+
+    test.case("a NewSessionTicket is kept by a client that asked, refused by a server")
+    let (c4, s4) = connected()
+    test.assert_eq_str(says(c4, forge(c4, 22, ticket_msg())), "ok")
+    test.assert_eq(list.len(tlshs.tickets_of(c4)), 1)
+    test.assert_eq_str(says(s4, forge(s4, 22, ticket_msg())),
+        "tls handshake: message type 4 arrived while the state is connected")
+    let (c5a, _) = connected()
+    var c5 = c5a
+    c5.ccfg = tlshs.client_config("loopback", tlscert.empty_root_store())
+    test.assert_eq_str(says(c5, forge(c5, 22, ticket_msg())), "ok")
+    test.assert_eq(list.len(tlshs.tickets_of(c5)), 0)
+
+    test.case("a malformed KeyUpdate and a handshake message nobody sends now")
+    let (c6, _) = connected()
+    test.assert_eq_str(says(c6, forge(c6, 22, hs_msg(24, hx("02")))),
+        "tls message: key_update_request has the value 2, which is not allowed")
+    let (c7, _) = connected()
+    test.assert_eq_str(says(c7, forge(c7, 22, hs_msg(99, hx("00")))),
+        "tls handshake: message type 99 arrived while the state is connected")
+
+    test.case("record-level refusals once connected")
+    let (c8, _) = connected()
+    test.assert_eq_str(says(c8, hx("1403030001") + hx("01")), "tls handshake: a ChangeCipherSpec record after the handshake completed")
+    let (c9, _) = connected()
+    test.assert_eq_str(says(c9, plain_record(22, hs_msg(20, seeded(32, 1)))),
+        "tls handshake: message type 22 arrived while the state is connected")
+    let (c10, s10) = connected()
+    let _ = tlshs.send_application_data(s10, bytes.from_str("tamper with me"))
+    let (_, sealed) = tlshs.take_outgoing(s10)
+    var damaged = bytes.clone(sealed)
+    bytes.set_u8(damaged, bytes.len(damaged) - 1, (bytes.byte_at(damaged, bytes.len(damaged) - 1) ?? 0) ^ 1)
+    test.assert_eq_str(says(c10, damaged), "tls aead: the tag does not match")
+    test.assert(tlshs.alert_for_fault(TlsHsAeadFault(TlsAeadTagMismatch)) == TlsBadRecordMac)
+    let (c11, _) = connected()
+    test.assert_eq_str(says(c11, hx("17030300") + hx("0a") + seeded(10, 1)), "tls aead: 10 bytes is shorter than the 16-byte tag")
+    let (c12, _) = connected()
+    test.assert_eq_str(says(c12, forge(c12, 0, hx("00"))), "tls record: the plaintext is all padding, so it has no content type")
+    let (c13, _) = connected()
+    test.assert_eq_str(says(c13, forge(c13, 20, hx("01"))),
+        "tls handshake: message type 20 arrived while the state is connected")
+    let (c14, _) = connected()
+    test.assert_eq_str(says(c14, forge(c14, 77, hx("01"))),
+        "tls handshake: message type 77 arrived while the state is connected")
+
+    test.case("application data is refused before the end of the handshake")
+    let c15 = client_in(TlsWaitFinished)
+    test.assert_eq_str(says(c15, forge(c15, 23, hx("01"))),
+        "tls handshake: message type 23 arrived while the state is wait-finished")
+
+    test.case("the sequence ceiling is a refusal and not a wrap")
+    let (c16a, _) = connected()
+    var c16 = c16a
+    c16.write_keys = TlsTrafficKeys { key: c16.write_keys.key, iv: c16.write_keys.iv, sequence: 16777216 }
+    test.assert_eq_str(refusal(tlshs.send_application_data(c16, hx("01"))),
+        "tls aead: the sequence number reached 16777216, the key must be updated")
+
+@test
+fn test_close_and_abort() [io]
+    test.case("writing before the handshake or after a close is refused")
+    let (c0, _) = pair([TlsAes128GcmSha256])
+    test.assert_eq_str(refusal(tlshs.send_application_data(c0, hx("01"))),
+        "tls handshake: nothing is pending, this needs a connected session that has not closed")
+    test.assert_eq_str(refusal(tlshs.request_key_update(c0, true)),
+        "tls handshake: nothing is pending, this needs a connected session that has not closed")
+
+    test.case("close_notify goes out sealed, the peer sees it, and writing stops")
+    let (c, s) = connected()
+    test.assert_eq_str(refusal(tlshs.close(c)), "")
+    test.assert_eq_str(refusal(tlshs.close(c)), "tls handshake: nothing is pending, this needs a session that has not closed")
+    test.assert_eq_str(refusal(tlshs.send_application_data(c, hx("01"))),
+        "tls handshake: nothing is pending, this needs a connected session that has not closed")
+    test.assert_eq_str(refusal(tlshs.request_key_update(c, true)),
+        "tls handshake: nothing is pending, this needs a connected session that has not closed")
+    let (wire, f1) = settle(c, bytes.zeros(0))
+    test.assert_eq_str(f1, "")
+    match tlshs.feed(s, wire)
+        Ok(st) =>
+            match st.action
+                TlsPeerClosed => test.assert(true)
+                _ => test.fail("the peer's close should be reported")
+        Err(e) => test.fail(e.message())
+
+    test.case("an abort sends a fatal alert and ends the session")
+    let (c2, s2) = connected()
+    match tlshs.abort(c2, TlsHandshakeFailure)
+        Ok(st) =>
+            match st.action
+                TlsSendBytes(n) => test.assert_eq(n, 24)
+                _ => test.fail("an alert is waiting")
+        Err(e) => test.fail(e.message())
+    test.assert(tlshs.state_of(c2) == TlsFailedState)
+    let (_, wire2) = tlshs.take_outgoing(c2)
+    test.assert_eq_str(says(s2, wire2), "tls handshake: the peer sent alert 40")
+
+    test.case("an abort that cannot be sealed is a refusal")
+    let (c3a, _) = connected()
+    var c3 = c3a
+    c3.write_keys = TlsTrafficKeys { key: c3.write_keys.key, iv: c3.write_keys.iv, sequence: 16777216 }
+    match tlshs.abort(c3, TlsInternalError)
+        Err(_) => test.assert(true)
+        Ok(_) => test.fail("sealing past the ceiling")
+
+@test
+fn test_remaining_branches() [io]
+    test.case("a key schedule that refuses a KeyUpdate")
+    let (c0, _) = connected()
+    var c = c0
+    c.read_secret = bytes.zeros(5)
+    test.assert_eq_str(says(c, forge(c, 22, hs_msg(24, hx("00")))),
+        "tls key: hkdf: the pseudorandom key is 5 bytes, it must be at least 32")
+
+    test.case("half a message waits for the rest")
+    let w = waiting_client()
+    test.assert_eq_str(says(w, plain_record(22, hx("02000010aabb"))), "ok")
+    test.assert_eq(bytes.len(w.hs_buf), 6)
+    test.assert(tlshs.state_of(w) == TlsWaitServerHello)
+
+    test.case("a client that cannot offer a suite or a group does not send a hello")
+    var cc = tlshs.client_config("loopback", tlscert.empty_root_store())
+    cc = tlshs.with_suites(cc, [TlsAes128CcmSha256])
+    test.assert_eq_str(refusal(tlshs.begin(tlshs.client(cc, seeded(32, 1), [group_entry(TlsX25519Group, 3)]))),
+        "tls handshake: the peer chose a cipher suite, which was not offered")
+    cc = tlshs.with_suites(tlshs.client_config("loopback", tlscert.empty_root_store()), [TlsAes128GcmSha256])
+    cc = tlshs.with_groups(cc, [TlsSecp384r1Group])
+    test.assert_eq_str(refusal(tlshs.begin(tlshs.client(cc, seeded(32, 1), [group_entry(TlsX25519Group, 3)]))),
+        "tls handshake: the peer chose a key exchange group, which was not offered")
+
+    test.case("a client that offers ALPN says so in its hello")
+    cc = tlshs.with_alpn(tlshs.client_config("loopback", tlscert.empty_root_store()), ["h2"])
+    let with_alpn = tlshs.client(cc, seeded(32, 1), [group_entry(TlsX25519Group, 3)])
+    test.assert_eq_str(refusal(tlshs.begin(with_alpn)), "")
+    test.assert(bytes.find(with_alpn.outgoing, bytes.from_str("h2"), 0) != None)
+
+    test.case("a server that agrees on a protocol names it in EncryptedExtensions")
+    var ccfg = tlshs.with_alpn(tlshs.client_config("loopback", tlscert.empty_root_store()), ["http/1.1", "h2"])
+    ccfg = tlshs.with_suites(ccfg, [TlsAes128GcmSha256])
+    var scfg = tlshs.with_server_alpn(tlshs.server_config([hx("3082")]), ["h2"])
+    scfg = tlshs.with_server_suites(scfg, [TlsAes128GcmSha256])
+    let client = tlshs.client(ccfg, seeded(32, 1), [group_entry(TlsX25519Group, 3)])
+    let server = tlshs.server(scfg, seeded(32, 2), [group_entry(TlsX25519Group, 9)])
+    test.assert_eq_str(connect(client, server), "")
+    test.assert_eq_str(tlshs.alpn_of(client) ?? "none", "h2")
+    test.assert_eq_str(tlshs.alpn_of(server) ?? "none", "h2")
+
+    test.case("a client behind a middlebox gets a ChangeCipherSpec after the ServerHello")
+    let (_, s0) = pair([TlsAes128GcmSha256])
+    var srv = s0
+    let _ = tlshs.begin(srv)
+    test.assert_eq_str(says(srv, hello_record_with_id([TlsAes128GcmSha256], seeded(32, 7),
+        std_exts([TlsX25519Group], [group_entry(TlsX25519Group, 5)], [TlsRsaPssRsaeSha256], [], true))), "ok")
+    test.assert_eq_str(refusal(tlshs.supply_shared_secret(srv, seeded(32, 1))), "")
+    test.assert(bytes.find(srv.outgoing, hx("140303000101"), 0) != None)
