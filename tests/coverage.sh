@@ -19,7 +19,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 for suite in "$PKG"/tests/*_tests.nv; do
   base="$(basename "$suite" .nv)"
-  ( cd "$PKG" && NOVO_LEAK_CHECK=0 timeout 1800 "$NOVO" test "tests/$base.nv" \
+  ( cd "$PKG" && timeout 1800 "$NOVO" test "tests/$base.nv" \
       --cov --report=lcov ) >"$WORK/$base.log" 2>&1
   if [ -f "$PKG/_novo/$base.lcov.info" ]; then
     cp "$PKG/_novo/$base.lcov.info" "$WORK/"

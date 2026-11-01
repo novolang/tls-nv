@@ -215,10 +215,6 @@ The client and the server share one state machine rather than two that drift
   extensions.** Path validation is x509-nv's: names, dates, CA flags, key
   usage, path length, name constraints and critical extensions are checked;
   policy processing is not.
-- **A leak-free interop suite.** `tests/interop_tests.nv` and
-  `tests/tlsconn_tests.nv` are reported by the runtime's leak check as leaking
-  a few objects per connection (`tag 1003`); every other suite is clean. The
-  cause is not located.
 - **A session cache.** See rule 5.
 - **Revocation checking.** OCSP and certificate revocation lists are a network
   fetch plus a policy about what to do when it fails, and the policy is the hard
