@@ -33,7 +33,7 @@ category    = "crypto"
 tags        = ["tls", "tls13", "rfc8446", "handshake", "sans-io", "x509", "certificates"]
 repository  = "https://github.com/novolang/tls-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.8.9"
+novo        = ">= 0.23.0"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
@@ -44,41 +44,34 @@ novo        = ">= 0.8.9"
 [dependencies]
 # HKDF-Extract and HKDF-Expand, which the whole of RFC 8446 § 7.1 is
 # built from.  HkdfSha384 is in hkdf-nv 0.1.1.
-# TEMP path: flip to ^0.1.1 when hkdf-nv 0.1.1 is published
-hkdf-nv = { path = "../hkdf-nv" }
+hkdf-nv = "^0.1.1"
 
 # SHA-256 and SHA-384, HMAC, AES and AES-GCM.  `digest.ct_eq` compares
 # the Finished value.
-# TEMP path: flip to ^0.1.8 when crypto-nv 0.1.8 is published
-crypto-nv = { path = "../../novo/orbit/crypto-nv" }
+crypto-nv = "^0.1.8"
 
 # ChaCha20-Poly1305, the AEAD of TLS_CHACHA20_POLY1305_SHA256.
-# TEMP path: flip to ^0.1.0 when chacha20-nv is published with crypto-nv ^0.1.8
-chacha20-nv = { path = "../chacha20-nv" }
+chacha20-nv = "^0.1.1"
 
 # Civil dates, for the certificate validity window.
 calendar-nv = "^0.2.1"
 
 # X25519 key exchange.
-# TEMP path: flip to ^0.1.0 when x25519-nv publishes over the 0.1.8 chain
-x25519-nv = { path = "../x25519-nv" }
+x25519-nv = "^0.1.0"
 
 # ECDSA over P-256 (verification of certificates and CertificateVerify)
 # and P-256 ECDH.
-# TEMP path: flip to ^0.2 when the ECDSA release of p256-nv is published
-p256-nv = { path = "../p256-nv" }
+p256-nv = "^0.1.1"
 
 # RSA PKCS#1 v1.5 and PSS verification, for certificates and
 # CertificateVerify.
-# TEMP path: flip to ^0.1 when rsa-nv is published (it is not on the registry yet)
-rsa-nv = { path = "../rsa-nv" }
+rsa-nv = "^0.1.0"
 
 # DER: certificates, SubjectPublicKeyInfo and ECDSA signature encodings.
 asn1-nv = "^0.1.1"
 
 # X.509: certificate parsing, extensions, names and the path rules.
-# TEMP path: flip to ^0.1 when the x509-nv with bodies is published
-x509-nv = { path = "../x509-nv" }
+x509-nv = "^0.1.0"
 
 # PEM is base64 between a header and a footer.
 base64-nv = "^0.1.1"

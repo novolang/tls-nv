@@ -50,6 +50,8 @@ The first implementation: every function has a body.
 - AES-128-CCM, client certificates, pre-shared keys and resumption,
   0-RTT, RSA signing, ECDSA P-384 and Ed25519.
 
+This release requires novo 0.23.0 or later.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.
