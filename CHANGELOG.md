@@ -42,8 +42,8 @@ The first implementation: every function has a body.
 - `TlsSecrets`, `TlsKeyFault`, `TlsMsgFault`, `TlsHsState`, `TlsAction`,
   `TlsSigScheme` and `TlsServerConfig` gain members.
 - The package depends on crypto-nv 0.1.8 and hkdf-nv 0.1.1 (SHA-384,
-  AES-GCM, HkdfSha384); several dependencies are TEMP path dependencies
-  until their next versions are published.
+  AES-GCM, HkdfSha384), chacha20-nv 0.1.1, x25519-nv 0.1.0, p256-nv 0.1.1,
+  rsa-nv 0.1.0 and x509-nv 0.1.0.
 
 ### Not built
 
