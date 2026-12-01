@@ -270,7 +270,10 @@ fn test_server_against_openssl() [io, net, time, rand, fs]
         "-groups X25519:P-256",
         false)
     test.assert(str.contains(o4, "HELLO FROM NOVO"))
-    test.assert(str.contains(o4, "Server Temp Key: ECDH, prime256v1"))
+    // The line names the key-exchange group the handshake settled on.  OpenSSL
+    // 3.0 labels it "Server Temp Key" and 3.5 labels it "Peer Temp Key", so
+    // the assertion holds the group and not the label.
+    test.assert(str.contains(o4, "Temp Key: ECDH, prime256v1"))
 
     test.case("a KeyUpdate sent by the server, asking the client to ratchet too")
     let o5 = serve_once(dir, port + 4, server_cfg(dir, [TlsAes128GcmSha256], [TlsX25519Group]), "", true)

@@ -250,7 +250,8 @@ pub fn dial(host: Str, port: Int, cfg: TlsClientConfig,
     match handshake_over(pipe, session, now_civil(), checker, keys)
         Ok(done) => Ok(TlsConn { session: done, pipe: pipe })
         Err(f)   =>
-            pipe.tls_pipe_close()
+            // The handshake's fault is the answer; a failed close adds none.
+            let _ = pipe.tls_pipe_close()
             Err(f)
 
 // Complete a server handshake on a socket a listener already accepted,
@@ -264,7 +265,8 @@ pub fn accept(stream: TcpStream, cfg: TlsServerConfig, checker: TlsFnSigCheck,
     match handshake_over(pipe, session, now_civil(), checker, keys)
         Ok(done) => Ok(TlsConn { session: done, pipe: pipe })
         Err(f)   =>
-            pipe.tls_pipe_close()
+            // The handshake's fault is the answer; a failed close adds none.
+            let _ = pipe.tls_pipe_close()
             Err(f)
 
 // Pump a handshake to completion over a caller's own pipe.
@@ -454,7 +456,8 @@ pub fn close(c: TlsConn) -> ?TlsConnFault [io, net]
                     fault = Some(f)
                 Ok(_)  =>
                     fault = None
-    c.pipe.tls_pipe_close()
+    // The fault of the close_notify is the answer; a failed close adds none.
+    let _ = c.pipe.tls_pipe_close()
     fault
 
 // The wall clock as a civil date and time, UTC.

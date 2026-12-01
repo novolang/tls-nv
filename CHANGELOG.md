@@ -5,6 +5,20 @@ All notable changes to tls-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.1 — 2026-12-02
+
+### Changed
+
+- `novo pkg build` prints no warning.  `dial`, `accept` and `close` bind the
+  answer of the pipe's close with `let _ =`: the fault of the handshake or of
+  the close_notify is the answer, and a close that fails adds none.  No
+  signature or answer changes.
+- The interop suite asserts the key-exchange group of the HelloRetryRequest
+  case by `Temp Key: ECDH, prime256v1`, the text both `openssl s_client` 3.0
+  (`Server Temp Key`) and 3.5 (`Peer Temp Key`) print.
+- The lock takes the dependency releases its ranges admit, among them
+  crypto-nv 0.1.10.
+
 ## 0.1.0 — 2026-11-01
 
 The first implementation: every function has a body.
