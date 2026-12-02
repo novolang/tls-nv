@@ -250,8 +250,8 @@ pub fn head_at(src: Bytes, off: Int, limit: Int) -> Result<TlsRecordHead, TlsRec
         Err(TlsRecordUnderLong((if have < 0 then 0 else have)))
     else
         let code = bytes.byte_at(src, off) ?? 0
-        let version = (bytes.byte_at(src, off + 1) ?? 0) * 256 + (bytes.byte_at(src, off + 2) ?? 0)
-        let length = (bytes.byte_at(src, off + 3) ?? 0) * 256 + (bytes.byte_at(src, off + 4) ?? 0)
+        let version = bytes.u16_be_at(src, off + 1) ?? 0
+        let length = bytes.u16_be_at(src, off + 3) ?? 0
         if length > limit
             Err(TlsRecordOverLong(length, limit))
         elif length == 0

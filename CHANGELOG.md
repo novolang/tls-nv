@@ -5,6 +5,13 @@ All notable changes to tls-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.2 — 2026-12-02
+
+### Changed
+
+- `tlsrec.head_at` reads the legacy version and the length of a record header with `bytes.u16_be_at` in place of two single-byte reads each, 2 lines changed.  The length test before them has made the five octets present, so no read misses.  No signature or answer changed.
+- The `novo` floor is `>= 0.26.10`.
+
 ## 0.1.1 — 2026-12-02
 
 ### Changed
